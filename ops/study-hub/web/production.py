@@ -5,16 +5,20 @@ No SSH, FO producers, credentials, review artifacts, media or producer commands.
 from __future__ import annotations
 
 from contextlib import closing
+import hashlib
 from http import HTTPStatus
 import json
+import math
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
 import time
+import unicodedata
 from urllib.request import urlopen
 
 import observer
@@ -57,9 +61,86 @@ def read_database(path):
         current = library.transcript_current_join(db)
         last_validated_at = db.execute(
             "SELECT MAX(unixepoch(t.created_at)) FROM transcripts t " + current).fetchone()[0]
+        catalog_lessons = db.execute('SELECT COUNT(*) FROM lessons WHERE present=1').fetchone()[0]
+        by_discipline, processing = discipline_progress(db)
 
     return {'queue_scope': scopes, 'active': active, 'available_sources': sources,
-            'current_jobs': jobs, 'last_validated_at': last_validated_at}
+            'current_jobs': jobs, 'last_validated_at': last_validated_at,
+            'catalog_lessons': catalog_lessons, 'disciplines': by_discipline, 'processing': processing}
+
+
+CHECKPOINTS = STATE / 'transcription-mvp/checkpoints'
+
+
+def discipline_progress(db, checkpoints=CHECKPOINTS):
+    """Current-version jobs per discipline plus the leased lesson; superseded,
+    stale and owner-excluded work never enters the active denominators."""
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    excluded = ({r[0] for r in db.execute('SELECT discipline FROM transcription_discipline_exclusions')}
+                if 'transcription_discipline_exclusions' in tables else set())
+    cursor = (db.execute('SELECT last_discipline FROM transcription_rr_cursor WHERE id=1').fetchone()
+              if 'transcription_rr_cursor' in tables else None)
+    rows = db.execute('''SELECT l.lesson_id, l.version, l.subject, l.front, l.module,
+            substr(l.title,1,1025), l.duration_s, j.state, unixepoch(j.updated_at), j.progress, j.last_error,
+            (s.available=1 AND s.revision=CAST(l.version AS TEXT) AND s.remote_path IS NOT NULL)
+        FROM transcription_jobs j JOIN lessons l ON l.lesson_id=j.lesson_id AND j.version=l.version
+        LEFT JOIN lesson_video_sources s ON s.lesson_id=l.lesson_id
+        WHERE l.present=1 AND j.state IN ('done','queued','leased','review')''').fetchall()
+    groups, processing, resume = {}, None, None
+    for lesson, version, subject, front, module, title, duration, state, updated, progress, error, source in rows:
+        name = library.discipline_for(subject, front, module)
+        if name in excluded:
+            continue
+        g = groups.setdefault(name, {'discipline': name, 'total': 0, 'done': 0, 'review': 0, 'pending': 0,
+                                     'ready': 0, 'last_done_at': None, 'last_title': None})
+        g['total'] += 1
+        if state == 'done':
+            g['done'] += 1
+            if updated and (g['last_done_at'] is None or updated > g['last_done_at']):
+                g['last_done_at'] = updated
+                g['last_title'] = library._label(title, None, allow_slash=True)
+        elif state == 'review':
+            g['review'] += 1
+        else:
+            g['pending'] += 1
+            g['ready'] += bool(source) and state == 'queued'
+        if state == 'leased':
+            total = _chunk_total(duration)
+            try:
+                done = sum(1 for p in (checkpoints / _job_digest(lesson, version)).iterdir()
+                           if re.fullmatch(r'\d+\.json', p.name))
+            except OSError:
+                done = None
+            processing = {'title': library._label(title, 'Aula sem título', allow_slash=True), 'discipline': name,
+                          'progress': progress, 'checkpoints_done': done, 'checkpoints_total': total}
+        elif state == 'queued' and error == 'interrupted' and source:
+            resume = name
+    order = sorted(groups, key=_discipline_order)
+    ready = [n for n in order if groups[n]['ready']]
+    last = cursor[0] if cursor else None
+    after = [n for n in ready if last is None or _discipline_order(n) > _discipline_order(last)]
+    upcoming = resume or (after or ready or [None])[0]
+    if processing is not None or upcoming is not None:
+        processing = {**(processing or {}), 'next_discipline': upcoming}
+    return [groups[n] for n in order], processing
+
+
+def _discipline_order(name):
+    # Same ordering as fo_hub.transcription's Round Robin cursor.
+    return unicodedata.normalize('NFKD', name or '').encode('ascii', 'ignore').decode().casefold(), name or ''
+
+
+def _job_digest(lesson, version):
+    # fo_hub.worker.digest({'lesson_id', 'version'}): checkpoint directory name.
+    key = json.dumps({'lesson_id': lesson, 'version': version}, ensure_ascii=False, sort_keys=True,
+                     separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _chunk_total(duration, chunk=600, overlap=2):
+    if not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
+        return None
+    return 1 if duration <= chunk else 1 + math.ceil((duration - chunk) / (chunk - overlap))
 
 
 def materials_state(service, timer):
@@ -91,7 +172,7 @@ def collect_local(state=STATE):
              for name in observer.SERVICES]
     materials_unit = 'study-hub-fo-materials.service'
     result = subprocess.run(['systemctl', 'show', '--property=Id,ActiveState,Result,UnitFileState',
-                             *units, materials_unit],
+                             *units, materials_unit, *INTEGRATION_UNITS],
                             capture_output=True, text=True, timeout=3, check=False)
     by_id = {}
     for block in result.stdout.split('\n\n'):
@@ -119,7 +200,73 @@ def collect_local(state=STATE):
     reserve = observer.count(receipt.get('whisper_reserve_bytes'))
     if reserve is not None:
         receipt['warning'] = storage_warning(usage.free, reserve, observer.finite(receipt.get('growth_bytes_per_day')))
+    raw['integrations'] = integration_health(by_id, raw, tunnel_probe())
     return raw
+
+
+INTEGRATION_UNITS = ('study-hub-fo-catalog.service', 'study-hub-fo-videos.service',
+                     'study-hub-fo-onedrive.service', 'anki-vnext-mcp.service', 'anki-vnext-mcp-tunnel.service')
+TUNNEL = 'http://127.0.0.1:8080'
+
+
+def tunnel_probe(opener=urlopen):
+    # The tunnel client's own loopback readiness and its MCP channel probe.
+    # Only two booleans leave this function; IDs, URLs and credentials never do.
+    probe = {'ready': None, 'mcp': None}
+    try:
+        with opener(TUNNEL + '/readyz', timeout=2) as response:
+            probe['ready'] = response.status == 200 and response.read(16).strip() == b'ready'
+    except OSError:
+        probe['ready'] = False
+    try:
+        with opener(TUNNEL + '/api/status', timeout=2) as response:
+            body = json.loads(response.read(MAX_INPUT))
+        main = [c for c in body.get('channels', []) if isinstance(c, dict) and c.get('name') == 'main']
+        probe['mcp'] = bool(main) and main[0].get('probe_status') == 'ok'
+    except (OSError, ValueError, AttributeError):
+        pass
+    return probe
+
+
+def integration_health(units, raw, probe):
+    """ok / warn / fail / unknown per MVP integration. An active unit alone is
+    never 'ok' for the tunnel or MCP: both need the tunnel's functional probes."""
+    def unit(name):
+        return units.get(name, {})
+
+    def scheduled(service, timer):
+        job, clock = unit(service), unit(timer)
+        if not job and not clock:
+            return 'unknown'
+        if job.get('ActiveState') == 'failed' or job.get('Result') not in (None, '', 'success'):
+            return 'fail'
+        return 'ok' if clock.get('ActiveState') == 'active' else 'warn'
+
+    alerts = set(observer.health_projection(raw)['alerts'] or ())
+    whisper = unit('study-hub-fo-transcription.service').get('ActiveState')
+    if whisper != 'active' or alerts & {'transcription_failed', 'transcription_stopped', 'breaker_open'}:
+        whisper = 'fail' if whisper else 'unknown'
+    else:
+        whisper = 'warn' if alerts & {'transcription_stalled', 'transcription_not_progressing'} else 'ok'
+    onedrive = scheduled('study-hub-fo-onedrive.service', 'study-hub-fo-onedrive.timer')
+    if 'onedrive_sync_failed' in alerts:
+        onedrive = 'fail'
+    elif 'onedrive_stale' in alerts and onedrive == 'ok':
+        onedrive = 'warn'
+    downloads = scheduled('study-hub-fo-videos.service', 'study-hub-fo-videos.timer')
+    if downloads == 'ok' and 'source_deferrals_persistent' in alerts:
+        downloads = 'warn'
+    mcp = unit('anki-vnext-mcp.service').get('ActiveState')
+    tunnel = unit('anki-vnext-mcp-tunnel.service').get('ActiveState')
+    storage = observer.mapping(raw.get('storage_receipt')).get('warning')
+    return {'catalog': scheduled('study-hub-fo-catalog.service', 'study-hub-fo-catalog.timer'),
+            'downloads': downloads, 'onedrive': onedrive, 'whisper': whisper,
+            'api_fo': 'ok' if isinstance(raw.get('status'), dict) and raw['status'] else 'fail',
+            'mcp_anki': ('unknown' if mcp is None else 'fail' if mcp != 'active'
+                         else 'ok' if probe.get('mcp') else 'warn'),
+            'tunnel': ('unknown' if tunnel is None else 'fail' if tunnel != 'active' or probe.get('ready') is False
+                       else 'ok' if probe.get('ready') else 'unknown'),
+            'disk': 'warn' if storage else 'ok' if raw.get('disk_free') else 'unknown'}
 
 
 def collect_pipeline(raw, state):
@@ -184,7 +331,10 @@ class ProjectedCache(observer.SnapshotCache):
                 'storage_receipt': {**p['storage'], 'observed_at': p['storage']['sample_observed_at']},
                 'health_receipt': p['health'],
                 'onedrive_receipt': p['onedrive'],
+                'catalog_lessons': p['catalog']['lessons'], 'disciplines': p['disciplines'],
+                'processing': p['processing'], 'integrations': p['integrations'],
                 'pipeline': {'transcription': p['pace'], 'videos': p['downloads'], 'reviews': p['reviews'],
+                             'throughput': p['throughput'],
                              'review_counts': p['review_counts'], 'reassessment': p['reassessment'],
                              'onedrive': {**p['onedrive'], 'updated_at': p['onedrive']['last_observed_at']}},
                 'available_sources': p['video']['available_sources'],

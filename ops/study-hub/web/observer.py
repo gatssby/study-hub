@@ -207,6 +207,33 @@ def health_projection(raw):
             **{key: count(receipt.get(key)) for key in HEALTH_COUNT_KEYS}}
 
 
+THROUGHPUT_KEYS = ('inferred_24h_s', 'inferred_7d_s', 'approved_24h', 'approved_7d', 'recovered_24h',
+                   'recovered_7d', 'review_24h', 'review_7d', 'comparable_samples', 'window_s',
+                   'median_wall_per_audio', 'audio_per_day_s', 'eta_seconds')
+INTEGRATIONS = ('catalog', 'downloads', 'onedrive', 'whisper', 'api_fo', 'mcp_anki', 'tunnel', 'disk')
+INTEGRATION_STATES = frozenset(('ok', 'warn', 'fail', 'unknown'))
+
+
+def discipline_projection(item):
+    item = mapping(item)
+    return {'discipline': short_text(item.get('discipline'), 60) or 'Outros',
+            **{key: count(item.get(key)) for key in ('total', 'done', 'review', 'pending', 'ready')},
+            'last_done_at': finite(item.get('last_done_at')),
+            'last_title': short_text(item.get('last_title'), 120)}
+
+
+def processing_projection(item):
+    item = mapping(item)
+    if not item:
+        return None
+    progress = finite(item.get('progress'))
+    return {'title': short_text(item.get('title'), 160), 'discipline': short_text(item.get('discipline'), 60),
+            'progress': progress if progress is not None and progress <= 1 else None,
+            'checkpoints_done': count(item.get('checkpoints_done')),
+            'checkpoints_total': count(item.get('checkpoints_total')),
+            'next_discipline': short_text(item.get('next_discipline'), 60)}
+
+
 def project(raw):
     raw = mapping(raw)
     pipeline = mapping(raw.get('pipeline'))
@@ -254,6 +281,15 @@ def project(raw):
                           for key in ('validated', 'review', 'error')}
                          if isinstance(pipeline.get('reassessment'), dict) else None),
         'health': health_projection(raw),
+        'catalog': {'lessons': count(raw.get('catalog_lessons'))},
+        'disciplines': [discipline_projection(item) for item in
+                        (raw.get('disciplines') if isinstance(raw.get('disciplines'), list) else [])[:40]],
+        'processing': processing_projection(raw.get('processing')),
+        'throughput': ({key: finite(mapping(pipeline.get('throughput')).get(key)) for key in THROUGHPUT_KEYS}
+                       if isinstance(pipeline.get('throughput'), dict) else None),
+        'integrations': {key: value if value in INTEGRATION_STATES else 'unknown'
+                         for key in INTEGRATIONS
+                         for value in [mapping(raw.get('integrations')).get(key)]},
         'transfer': {'state': 'not_instrumented'},
     }
 

@@ -155,3 +155,19 @@ def test_observe_alerts_when_metadata_readback_fails(tmp_path):
     result = module.observe(tmp_path, now=NOW, runner=lambda *a, **k: units, available_bytes=10 * 1024**3)
     assert result['metadata_sync'] == 'failed'
     assert result['alerts'] == ['onedrive_sync_failed']
+
+def test_iso_job_timestamps_are_ages_not_years_when_phases_are_absent(tmp_path):
+    state = tmp_path / 'state'
+    state.mkdir()
+    db = _db(state)
+    import datetime
+    iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    db.execute("INSERT INTO transcription_jobs VALUES('fo_a',1,'leased',1,3,0,?)", (iso(NOW - 1800),))
+    db.execute("INSERT INTO transcription_jobs VALUES('fo_b',1,'done',1,3,0,?)", (iso(NOW - 3600),))
+    db.commit(); db.close()
+    units = SimpleNamespace(stdout='Id=study-hub-fo-transcription.service\nActiveState=active\nResult=success\n',
+                            stderr='', returncode=0)
+    result = module.observe(state, now=NOW, runner=lambda *a, **k: units, available_bytes=10 * 1024**3)
+    assert result['phase_age_s'] == 1800.0
+    assert result['last_finished_age_s'] == 3600.0
+    assert 'transcription_stalled' not in result['alerts']

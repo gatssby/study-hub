@@ -95,9 +95,18 @@ def _database(state, now):
                     "SELECT MAX(phase_started_at) FROM transcription_job_phases WHERE phase='finished'").fetchone()[0]
                 if finished is not None:
                     fields['last_finished_age_s'] = max(0.0, now - finished)
+            # The worker writes ISO-8601 updated_at; CAST of that text yields the
+            # year (2026.0), which made every lease look decades old.
+            epoch = ("CASE WHEN updated_at GLOB '[0-9][0-9][0-9][0-9]-*' "
+                     "THEN CAST(strftime('%s', updated_at) AS REAL) ELSE CAST(updated_at AS REAL) END")
             if phase_at is None and fields['leased']:
                 phase_at = connection.execute(
-                    "SELECT MIN(CAST(updated_at AS REAL)) FROM transcription_jobs WHERE state='leased'").fetchone()[0]
+                    f"SELECT MIN({epoch}) FROM transcription_jobs WHERE state='leased'").fetchone()[0]
+            if fields['last_finished_age_s'] is None:
+                finished = connection.execute(
+                    f"SELECT MAX({epoch}) FROM transcription_jobs WHERE state IN ('done','review')").fetchone()[0]
+                if finished is not None:
+                    fields['last_finished_age_s'] = max(0.0, now - finished)
             if phase_at is not None:
                 fields['phase_age_s'] = max(0.0, now - phase_at)
             if {'lessons', 'lesson_video_sources'} <= tables:

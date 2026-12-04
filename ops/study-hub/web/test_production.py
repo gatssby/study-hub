@@ -64,12 +64,15 @@ class ProductionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / 'hub.sqlite3'
             c = sqlite3.connect(db)
-            c.executescript('CREATE TABLE lessons(lesson_id TEXT, version INT, present INT);'
-                            'CREATE TABLE transcription_jobs(lesson_id TEXT,version INT,state TEXT,progress REAL);'
+            c.executescript('CREATE TABLE lessons(lesson_id TEXT, version INT, present INT, subject TEXT,'
+                            ' front TEXT, module TEXT, title TEXT, duration_s REAL);'
+                            'CREATE TABLE transcription_jobs(lesson_id TEXT,version INT,state TEXT,progress REAL,'
+                            ' updated_at TEXT, last_error TEXT);'
                             'CREATE TABLE lesson_video_sources(lesson_id TEXT,available INT,revision TEXT,remote_path TEXT);'
                             'CREATE TABLE transcripts(lesson_id TEXT,version INT,corpus TEXT,qa_json TEXT,created_at TEXT);')
-            c.executemany('INSERT INTO lessons VALUES(?,?,?)', [('a', 2, 1), ('b', 1, 0), ('c', 1, 1)])
-            c.executemany('INSERT INTO transcription_jobs VALUES(?,?,?,?)',
+            c.executemany('INSERT INTO lessons(lesson_id,version,present) VALUES(?,?,?)',
+                          [('a', 2, 1), ('b', 1, 0), ('c', 1, 1)])
+            c.executemany('INSERT INTO transcription_jobs(lesson_id,version,state,progress) VALUES(?,?,?,?)',
                           [('a', 1, 'done', 1), ('a', 2, 'leased', .3), ('b', 1, 'queued', 0), ('c', 1, 'ignored', 0)])
             c.execute('INSERT INTO lesson_video_sources VALUES(?,?,?,?)', ('a', 1, '2', 'private'))
             c.executemany('INSERT INTO transcripts VALUES(?,?,?,?,?)', [
@@ -85,10 +88,80 @@ class ProductionTests(unittest.TestCase):
             self.assertEqual(result['active'], [{'progress': .3}])
             self.assertEqual(result['available_sources'], 1)
             self.assertEqual(result['last_validated_at'], 1794074400)
+            self.assertEqual(result['catalog_lessons'], 2)
             self.assertEqual(db.read_bytes(), before)
             self.assertFalse((Path(d) / 'missing.db').exists())
             with self.assertRaises(sqlite3.Error):
                 production.read_database(Path(d) / 'missing.db')
+
+    def test_discipline_progress_excludes_history_and_predicts_round_robin(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = sqlite3.connect(':memory:')
+            c.executescript('CREATE TABLE lessons(lesson_id TEXT, version INT, present INT, subject TEXT,'
+                            ' front TEXT, module TEXT, title TEXT, duration_s REAL);'
+                            'CREATE TABLE transcription_jobs(lesson_id TEXT,version INT,state TEXT,progress REAL,'
+                            ' updated_at TEXT, last_error TEXT);'
+                            'CREATE TABLE lesson_video_sources(lesson_id TEXT,available INT,revision TEXT,remote_path TEXT);'
+                            'CREATE TABLE transcription_discipline_exclusions(discipline TEXT);'
+                            'CREATE TABLE transcription_rr_cursor(id INT, last_discipline TEXT);')
+            lessons = [('b1', 'Biologia', 'Citologia', 1200), ('b2', 'Biologia', 'Genética', 1250),
+                       ('f1', 'Física', 'Cinemática', 1800), ('h1', 'História', 'Brasil Colônia', 900),
+                       ('i1', 'Inglês', 'Reading', 600), ('q1', 'Química', 'Estequiometria', 900),
+                       ('old', 'Química', 'Versão antiga', 900)]
+            c.executemany('INSERT INTO lessons VALUES(?,1,1,?,NULL,NULL,?,?)', lessons)
+            c.execute("UPDATE lessons SET version=2 WHERE lesson_id='old'")
+            c.executemany('INSERT INTO transcription_jobs VALUES(?,1,?,?,?,NULL)', [
+                ('b1', 'done', 1, '2026-12-04T20:00:00Z'), ('b2', 'queued', 0, None),
+                ('f1', 'leased', .5, None), ('h1', 'queued', 0, None), ('i1', 'queued', 0, None),
+                ('q1', 'review', 1, None), ('old', 'done', 1, '2026-12-04T21:00:00Z')])
+            c.executemany('INSERT INTO lesson_video_sources VALUES(?,1,?,?)',
+                          [(x, '1', 'private') for x in ('b2', 'f1', 'h1', 'i1')])
+            c.execute("INSERT INTO transcription_discipline_exclusions VALUES('Inglês')")
+            c.execute("INSERT INTO transcription_rr_cursor VALUES(1,'Física')")
+            digest = production._job_digest('f1', 1)
+            (Path(d) / digest).mkdir()
+            for name in ('0.json', '1.json', 'raw.tmp'):
+                (Path(d) / digest / name).write_text('{}')
+            rows, current = production.discipline_progress(c, Path(d))
+            self.assertEqual([r['discipline'] for r in rows], ['Biologia', 'Física', 'História', 'Química'])
+            bio = rows[0]
+            self.assertEqual((bio['total'], bio['done'], bio['pending'], bio['ready']), (2, 1, 1, 1))
+            self.assertEqual(bio['last_title'], 'Citologia')
+            self.assertEqual(rows[3]['total'], 1)  # superseded version is not in the denominator
+            self.assertEqual(current, {'title': 'Cinemática', 'discipline': 'Física', 'progress': .5,
+                                       'checkpoints_done': 2, 'checkpoints_total': 4,
+                                       'next_discipline': 'História'})
+            c.execute("UPDATE transcription_jobs SET last_error='interrupted' WHERE lesson_id='b2'")
+            self.assertEqual(production.discipline_progress(c, Path(d))[1]['next_discipline'], 'Biologia')
+
+    def test_integration_health_needs_functional_tunnel_signals(self):
+        active = {'ActiveState': 'active', 'Result': 'success'}
+        units = {name: active for name in ('study-hub-fo-transcription.service', 'study-hub-fo-catalog.timer',
+                                            'study-hub-fo-videos.timer', 'study-hub-fo-onedrive.timer',
+                                            'anki-vnext-mcp.service', 'anki-vnext-mcp-tunnel.service')}
+        raw = {'status': {'ok': 1}, 'disk_free': 5}
+        health = production.integration_health(units, raw, {'ready': True, 'mcp': True})
+        self.assertEqual(set(health.values()), {'ok'})
+        degraded = production.integration_health(units, raw, {'ready': False, 'mcp': None})
+        self.assertEqual((degraded['tunnel'], degraded['mcp_anki']), ('fail', 'warn'))
+        failed = {**units, 'study-hub-fo-catalog.service': {'ActiveState': 'failed', 'Result': 'exit-code'}}
+        self.assertEqual(production.integration_health(failed, raw, {})['catalog'], 'fail')
+        self.assertEqual(production.integration_health({}, {}, {})['tunnel'], 'unknown')
+
+    def test_tunnel_probe_returns_only_booleans(self):
+        class Response(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        def opener(url, timeout):
+            if url.endswith('/readyz'):
+                return Response(b'ready')
+            return Response(json.dumps({'mcp_server_url': 'https://secret', 'channels': [
+                {'name': 'main', 'probe_status': 'ok', 'details': [{'value': 'x'}]}]}).encode())
+        self.assertEqual(production.tunnel_probe(opener), {'ready': True, 'mcp': True})
+        def down(url, timeout):
+            raise OSError('refused')
+        self.assertEqual(production.tunnel_probe(down), {'ready': False, 'mcp': None})
 
     def test_storage_receipt_is_fresh_bounded_and_scalar_allowlisted(self):
         with patch('observer.time.time', return_value=10000):
@@ -200,6 +273,37 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(again['reviews'], projected['reviews'])
         self.assertLess(len(json.dumps(again)), 16384)
         self.assertIsNone(observer.project({})['pace']['eta_seconds'])
+
+
+    def test_dashboard_additions_are_allowlisted_bounded_and_survive_envelope(self):
+        disciplines = [{'discipline': f'Disciplina {i}', 'total': 100, 'done': 10, 'review': 1, 'pending': 89,
+                        'ready': 80, 'last_done_at': 1796418532.5, 'last_title': 'T' * 300, 'lesson_id': 'fo_secret'}
+                       for i in range(45)]
+        raw = {'catalog_lessons': 3322, 'disciplines': disciplines,
+               'processing': {'title': 'Análise Combinatória', 'discipline': 'Matemática', 'progress': .62,
+                              'checkpoints_done': 2, 'checkpoints_total': 4, 'next_discipline': 'Português',
+                              'remote_path': 'onedrive:private'},
+               'integrations': {'tunnel': 'ok', 'mcp_anki': 'warn', 'disk': 'bogus', 'token': 'x'},
+               'pipeline': {'throughput': {'inferred_24h_s': 25856, 'eta_seconds': 12342728, 'lesson_id': 'fo_x'}}}
+        projected = observer.project(raw)
+        text = json.dumps(projected)
+        for leaked in ('fo_secret', 'remote_path', 'onedrive:private', 'token', 'fo_x'):
+            self.assertNotIn(leaked, text)
+        self.assertEqual(len(projected['disciplines']), 40)
+        self.assertEqual(len(projected['disciplines'][0]['last_title']), 120)
+        self.assertEqual(projected['integrations']['disk'], 'unknown')
+        self.assertEqual(projected['integrations']['api_fo'], 'unknown')
+        self.assertEqual(projected['throughput']['eta_seconds'], 12342728)
+        self.assertIsNone(projected['throughput']['approved_7d'])
+        with patch('production.fetch_local', return_value=projected):
+            again = production.ProjectedCache().get()
+        for key in ('catalog', 'disciplines', 'processing', 'throughput', 'integrations'):
+            self.assertEqual(again[key], projected[key])
+        self.assertLess(len(json.dumps(again, ensure_ascii=False).encode()), production.MAX_PAYLOAD)
+        empty = observer.project({})
+        self.assertIsNone(empty['processing'])
+        self.assertIsNone(empty['throughput'])
+        self.assertEqual(empty['disciplines'], [])
 
 
 if __name__ == '__main__':

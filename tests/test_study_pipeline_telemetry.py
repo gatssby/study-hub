@@ -169,3 +169,48 @@ def test_an_older_review_artifact_cannot_describe_current_review(tmp_path):
         db.execute("UPDATE lessons SET version=2 WHERE lesson_id='r1'")
         db.execute("INSERT INTO transcription_jobs VALUES('r1',2,'review')")
     assert module.build(state, now=100100, excluded=())['reviews'] == []
+
+
+def receipt(state='done', audio=1800.0, processing=4500.0, **extra):
+    return {'lesson_id': 'fo_x', 'version': 1, 'state': state, 'audio_s': audio, 'download_s': 30.0,
+            'processing_s': processing, 'qa_s': 1.0, 'publication_s': 1.0, 'reused_chunks': 0, **extra}
+
+
+def test_throughput_separates_inference_approval_and_recovery():
+    now = 10 * 86400.0
+    records = [(now - 3600 * (i + 1), receipt()) for i in range(5)]           # 5 full inferences in 24 h
+    records += [(now - 3 * 86400, receipt(state='review'))]                   # inferred, not approved
+    records += [(now - 600, receipt(reused_chunks=4, processing=5.0))]        # checkpoint requalification
+    records += [(now - 300, {**receipt(processing=0.0), 'reused_version': 1})]  # reused approved transcript
+    records += [(now - 900, receipt(reused_chunks=2))]                        # partial resume: 2 of 4 chunks decoded
+    records += [(now - 8 * 86400, receipt())]                                 # outside the 7-day window
+    out = module.throughput(records, 36000, now)
+    assert out['approved_24h'] == 8 and out['recovered_24h'] == 2
+    assert out['review_7d'] == 1 and out['approved_7d'] == 8
+    assert out['inferred_24h_s'] == 5 * 1800 + 900
+    assert out['inferred_7d_s'] == 6 * 1800 + 900
+    assert out['comparable_samples'] == 6  # partial, requalified and reused runs excluded
+    assert out['median_wall_per_audio'] == round(4532 / 1800, 3)
+    rate = (6 * 1800 + 900) / out['window_s']
+    assert out['eta_seconds'] == round(36000 / rate)
+
+
+def test_throughput_withholds_eta_without_evidence():
+    now = 10 * 86400.0
+    assert module.throughput(None, 100, now) is None  # journal unreadable -> unknown, not zero
+    few = module.throughput([(now - 60, receipt())] * 4, 100, now)
+    assert few['eta_seconds'] is None and few['audio_per_day_s'] is None
+    short = module.throughput([(now - 60, receipt(processing=10.0))] * 6, 100, now)
+    assert short['eta_seconds'] is None  # < 6 h of observed operation
+
+
+def test_journal_records_parse_only_worker_job_receipts():
+    stdout = '\n'.join([
+        '1796418532.537950 vps python[1]: {"lesson_id": "fo_a", "state": "done", "audio_s": 10.0}',
+        '1796418533.000000 vps python[1]: whisper_init: loading model',
+        '1796418534.000000 vps python[1]: {"state": "idle"}',
+        '1796418535.000000 vps python[1]: {broken "audio_s"'])
+    run = lambda *a, **k: type('R', (), {'returncode': 0, 'stdout': stdout})()
+    assert module.journal_records(1796418600, runner=run) == [(1796418532.53795, {'lesson_id': 'fo_a', 'state': 'done', 'audio_s': 10.0})]
+    failed = lambda *a, **k: type('R', (), {'returncode': 1, 'stdout': ''})()
+    assert module.journal_records(1, runner=failed) is None

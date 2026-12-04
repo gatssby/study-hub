@@ -12,7 +12,9 @@ import math
 import os
 from pathlib import Path
 import sqlite3
+import re
 import statistics
+import subprocess
 import sys
 import time
 import zlib
@@ -167,8 +169,91 @@ def _queue(db: Path, excluded):
     return remaining, ignored, unknown_duration, disciplines, states, sorted(excluded)
 
 
-def build(state: Path, *, now: float | None = None, excluded=None) -> dict:
-    """``excluded=None`` reads the scheduler's persisted exclusion preference."""
+WORKER_UNIT = 'study-hub-fo-transcription.service'
+WEEK_S = 7 * 86400
+CHUNK_S, OVERLAP_S = 600, 2  # fo_hub.worker CHUNK_SECONDS / OVERLAP_SECONDS
+_RECEIPT = re.compile(r'^(\d+(?:\.\d+)?) [^{]*?(\{.*\})\s*$')
+
+
+def journal_records(now, runner=subprocess.run):
+    """Per-job receipts the worker already prints (one JSON line per job).
+
+    Returns None when the journal is unreadable, so callers report unknown.
+    """
+    try:
+        result = runner(['journalctl', '-u', WORKER_UNIT, '--since', f'@{int(now - WEEK_S)}',
+                         '-o', 'short-unix', '--no-pager', '-q'],
+                        capture_output=True, text=True, timeout=3, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode or len(result.stdout) > 8 * 1024 * 1024:
+        return None
+    records = []
+    for line in result.stdout.splitlines():
+        match = _RECEIPT.match(line)
+        if not match or '"audio_s"' not in match[2]:
+            continue
+        try:
+            body = json.loads(match[2])
+        except ValueError:
+            continue
+        if isinstance(body, dict):
+            records.append((float(match[1]), body))
+    return records
+
+
+def _chunks(audio):
+    return 1 if audio <= CHUNK_S else 1 + math.ceil((audio - CHUNK_S) / (CHUNK_S - OVERLAP_S))
+
+
+def throughput(records, remaining_audio_s, now):
+    """Inference, approval and no-inference recovery kept apart.
+
+    Inferred audio counts only chunks actually decoded; a reused approved
+    transcript or a fully checkpointed requalification approves without
+    inference and never inflates throughput. ETA = pending audio / audio
+    inferred per wall-clock second over the observed window (downtime included).
+    """
+    if records is None:
+        return None
+    out = {key: 0 for key in ('inferred_24h_s', 'inferred_7d_s', 'approved_24h', 'approved_7d',
+                              'recovered_24h', 'recovered_7d', 'review_24h', 'review_7d')}
+    ratios, first = [], None
+    for stamp, rec in records:
+        age = now - stamp
+        audio = _number(rec.get('audio_s'))
+        if not 0 <= age <= WEEK_S or not audio:
+            continue
+        windows = ('24h', '7d') if age <= 86400 else ('7d',)
+        state = rec.get('state')
+        reused = rec.get('reused_chunks') if type(rec.get('reused_chunks')) is int else 0
+        total = _chunks(audio)
+        decoded = 0 if 'reused_version' in rec else max(0, total - reused)
+        wall = sum(_number(rec.get(k)) or 0 for k in ('download_s', 'processing_s', 'qa_s', 'publication_s'))
+        first = min(first, stamp - wall) if first is not None else stamp - wall
+        for w in windows:
+            out[f'inferred_{w}_s'] += audio * decoded / total
+            if state == 'done':
+                out[f'approved_{w}'] += 1
+                out[f'recovered_{w}'] += decoded == 0
+            elif state == 'review':
+                out[f'review_{w}'] += 1
+        if decoded == total and reused == 0 and audio >= MIN_DURATION_S and wall > 0:
+            ratios.append(wall / audio)
+    window = min(WEEK_S, now - first) if first is not None else 0
+    rate = out['inferred_7d_s'] / window if window >= 6 * 3600 else 0
+    enough = rate > 0 and len(ratios) >= MIN_SAMPLES
+    result: dict[str, float | int | None] = {k: round(v) for k, v in out.items()}
+    result.update(comparable_samples=len(ratios), window_s=round(window),
+                  median_wall_per_audio=round(statistics.median(ratios), 3) if enough else None,
+                  audio_per_day_s=round(rate * 86400) if enough else None,
+                  eta_seconds=round(remaining_audio_s / rate) if enough else None)
+    return result
+
+
+def build(state: Path, *, now: float | None = None, excluded=None, records=None) -> dict:
+    """``excluded=None`` reads the scheduler's persisted exclusion preference;
+    ``records=None`` reads the worker's job receipts from the journal."""
     now = time.time() if now is None else now
     excluded = None if excluded is None else frozenset(excluded)
     remaining, ignored, unknown_duration, disciplines, states, excluded = _queue(state / 'hub.sqlite3', excluded)
@@ -244,6 +329,7 @@ def build(state: Path, *, now: float | None = None, excluded=None) -> dict:
                               'remaining_active_audio_s': round(remaining), 'unknown_duration_jobs': unknown_duration,
                               'ignored_jobs': ignored, 'excluded_disciplines': excluded, 'eta_seconds': eta, 'eta_low_seconds': low, 'eta_high_seconds': high,
                               'completed_24h': len(recent), 'audio_24h_s': round(sum(i['duration'] or 0 for i in recent))},
+            'throughput': throughput(journal_records(now) if records is None else records, remaining, now),
             'videos': videos, 'onedrive': onedrive, 'reviews': reviews[:20],
             'review_counts': review_counts, 'reassessment': reassessment}
 
