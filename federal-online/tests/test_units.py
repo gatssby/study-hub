@@ -15,8 +15,8 @@ def test_rendered_units_allow_private_rclone_refresh_without_auto_asr(tmp_path):
         assert '/home/ubuntu/.config/rclone' in next(x for x in text.splitlines() if x.startswith('ReadWritePaths='))
     asr=(tmp_path/'study-hub-fo-transcription.service').read_text()
     assert 'ConditionPathExists=/etc/study-hub/fo-transcription.authorized' in asr
-    assert 'RestartPreventExitStatus=3' in asr
-    assert 'RestartPreventExitStatus=3 4 5' in asr
+    # worker.main: 3 = authorization/model changed, 4 = another leader holds the lock.
+    assert 'RestartPreventExitStatus=3 4\n' in asr
     assert 'StartLimitBurst=3' in asr
     assert 'StartLimitIntervalSec=900' in asr
     assert 'KillMode=control-group' in asr
