@@ -1,5 +1,7 @@
 # Study Hub Sprint 2 — ledger
 
+> **Histórico (04/12/2026).** Documento preservado como registro de decisões anteriores; não é instrução vigente. Escopo atual do MVP (4 funções) e roadmap ativo: `docs/superpowers/plans/2026-11-07-study-hub-ui-roadmap.md` e `federal-online/transcription/ACTIVATION.md`.
+
 Spec: owner's AFK Sprint 2 request, 2026-11-07.
 Base: b18823f; branch feat/study-hub-migration.
 

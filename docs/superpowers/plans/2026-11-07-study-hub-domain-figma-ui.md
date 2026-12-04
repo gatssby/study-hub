@@ -1,5 +1,7 @@
 # Study Hub — UI fiel ao Figma e publicação em gatssby.com.br
 
+> **Histórico (04/12/2026).** Documento preservado como registro de decisões anteriores; não é instrução vigente. Escopo atual do MVP (4 funções) e roadmap ativo: `docs/superpowers/plans/2026-11-07-study-hub-ui-roadmap.md` e `federal-online/transcription/ACTIVATION.md`.
+
 Atualizado: 07/11/2026, Sprint 1 (auditoria pré/pós 14h52–15h08 BRT). Este documento complementa o roadmap de observabilidade `2026-11-07-study-hub-ui-roadmap.md`. **Nenhuma migração DNS, edição do Nginx da VPS, reload ou restart de n8n/Whisper foi executado.** Preview local e arquivos de preparação entregues; publicação pública continua fora desta sessão.
 
 ## Decisões do produto

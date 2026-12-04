@@ -1,5 +1,32 @@
 # Study Hub — roadmap UI e observabilidade
-Atualização: 23/11/2026 UTC. Documento ativo; preserva o histórico técnico da reconstrução FO.
+Atualização: 04/12/2026 UTC. Documento ativo. A seção "Sprint 1" abaixo é o estado vigente; todas as seções posteriores são histórico técnico preservado, não instruções atuais (inclui Parakeet/revisor acústico, Cronograma FO e gates anteriores ao MVP).
+
+## Escopo definitivo do MVP
+
+Somente: (1) coleta e atualização automáticas do Federal Online; (2) transcrição contínua com Whisper large-v3, Round Robin entre disciplinas e ordem pedagógica; (3) publicação automática das transcrições aprovadas para o Plugin Anki GPT vNext; (4) hub informativo em `https://study.gatssby.com.br`. Não é um LMS; sem novos modelos, filas ou bancos.
+
+## Sprint 1 — recuperação operacional (04/12/2026)
+
+Detalhes, causas e rollback: `federal-online/transcription/ACTIVATION.md` (seção Sprint 1). Commits: `7d276c4` (catálogo: stream da aula anterior), `f34adf5` (Round Robin persistente + fonte de outra aula inelegível), `14ef623` (vídeo: revisão já enviada não é baixada de novo), `ff69d76` (QA: marcador musical `♫` não bloqueia a aula).
+
+Bloqueio externo: túnel do Plugin — as duas credenciais na VPS são recusadas pela OpenAI (projeto arquivado / chave inválida). Requer nova chave de projeto criada por humano.
+
+### Sprint 2 — pendências
+
+- [ ] Túnel: instalar chave de projeto válida (ação humana) e validar o MCP pelo túnel real.
+- [ ] Confirmar na coleta de catálogo pós-correção (primeira às 21:01 UTC de 04/12) que `media_changed` cai para perto de zero e que nenhuma aula recebe stream de outra.
+- [ ] Persistir o QuickXor em `transcript_source_bindings` para reaproveitar transcrição aprovada quando a aula volta ao mesmo original (46 aprovadas ficaram em versões antigas durante a oscilação).
+- [ ] Revisar os 8 reviews restantes de versões atuais (`bad_timestamp`/`token_repetition`) com evidência; não afrouxar critérios. (37 reviews no total; 29 são de versões substituídas.)
+- [ ] Ao parar o worker por manutenção, ajustar o cursor para que a aula interrompida retome no mesmo turno (hoje ela espera a próxima rodada da disciplina; checkpoints são preservados).
+- [ ] Dashboard: indicador de distribuição por disciplina/Round Robin, throughput 24 h/7 d, ETA; distinguir reviews atuais de versões antigas.
+- [ ] Limpeza auditada de `tmp/` (130 MB de fixtures e perfis Playwright antigos) e das units `study-hub-fo-mission-*`/`privacy-v5` em estado failed.
+- [ ] Repasse das 7+8 falhas de teste preexistentes (rebuild, PDF, privacidade/integração) e dependências de teste ausentes do ambiente local.
+
+### Sprint 3 — pendências
+
+- [ ] Medir precisão acadêmica (WER com referência humana em amostra estratificada por disciplina); QA técnico não substitui isso.
+- [ ] Avaliar throughput (≈8,5 h de áudio/dia hoje; fila ≈2.600 aulas) e opções sem trocar de modelo (threads, janelas, agendamento).
+- [ ] PDFs: revisão das páginas OCR bloqueadas.
 
 ## MVP de transcrição em produção — 23/11/2026 UTC
 

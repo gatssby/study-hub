@@ -1,5 +1,7 @@
 # Federal Online — execução MVP em produção (07/11/2026)
 
+> **Histórico (04/12/2026).** Documento preservado como registro de decisões anteriores; não é instrução vigente. Escopo atual do MVP (4 funções) e roadmap ativo: `docs/superpowers/plans/2026-11-07-study-hub-ui-roadmap.md` e `federal-online/transcription/ACTIVATION.md`.
+
 Spec vinculante: missão AFK do proprietário nesta sessão. Substitui gates históricos de perfeição, cobertura integral e gold humano; não substitui integridade, privacidade ou autorização VPS-only.
 
 ## Escopo e decisões
