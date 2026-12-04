@@ -308,3 +308,25 @@ def test_small_text_during_measured_quiet_is_warning_but_long_text_blocks():
     assert short['passed'] and 'text_during_measured_silence' in kinds(short, 'warnings')
     _, long = assess([chunk(0, 10, row(0, 10, 'Explicação longa.'), silence=[(0, 10)])], 10)
     assert not long['passed'] and 'text_during_measured_silence' in kinds(long, 'blockers')
+
+
+@pytest.mark.parametrize('marker', ['♫', '♪', ' ♪ ♫ '])
+def test_decoder_music_marker_is_dropped_not_a_content_failure(marker):
+    # whisper.cpp emits a sub-second note for a lecture's intro jingle; it carries no words.
+    speech = row(1, 9, 'Hoje estudaremos a mitose.')
+    result, qa = assess([chunk(0, 10, row(0, 0.2, marker), speech, silence=[(9, 10)])], 10)
+    assert result == [speech]
+    assert qa['passed'] is True and qa['outcome'] == 'APPROVED_WITH_WARNING'
+    assert 'music_marker' in kinds(qa, 'warnings') and not qa['blockers']
+
+
+@pytest.mark.parametrize('text', ['...', '♫ ...', '-'])
+def test_other_textless_segments_still_block(text):
+    _, qa = assess([chunk(0, 10, row(0, 0.2, text), row(1, 9, 'Hoje estudaremos a mitose.'),
+                         silence=[(9, 10)])], 10)
+    assert 'invalid_segment' in kinds(qa, 'blockers')
+
+
+def test_music_markers_alone_are_still_empty_output():
+    _, qa = assess([chunk(0, 10, row(0, 9, '♫'))], 10)
+    assert qa['passed'] is False and 'empty_output' in kinds(qa, 'blockers')

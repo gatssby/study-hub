@@ -18,6 +18,7 @@ _GAP_BLOCK_S = 60.0  # only a long unexplained absence blocks a full lesson
 _LOCAL_OVERLAP_S = 2.5
 _SHORT_QUIET_TEXT_WARNING_S = 5.0
 _MINOR_TIMESTAMP_OVERRUN_S = 0.05
+_MUSIC_MARKER_CHARS = frozenset('♪♫♬ ')
 
 
 def _severe_loop(flag):
@@ -206,10 +207,17 @@ def assess(chunks: Sequence[Mapping], duration_s: float, *, chunk_s: float,
         if 'raw' in source and not raw_verified:
             blockers.append({'kind': 'invalid_raw_transcript', 'chunk_idx': ci})
         rows = []
+        markers = 0
         last_start = offset
         for ri, row in enumerate(incoming):
             location = {'chunk_idx': ci, 'idx': ri}
             text = row.get('text') if isinstance(row, Mapping) else None
+            if isinstance(text, str) and text.strip() and set(text) <= _MUSIC_MARKER_CHARS:
+                # The decoder's non-speech note (e.g. a lecture's intro jingle)
+                # carries no words; drop it from the published text.
+                warnings.append({'kind': 'music_marker', **location})
+                markers += 1
+                continue
             if not isinstance(text, str) or not text.strip() or not any(c.isalnum() for c in text):
                 blockers.append({'kind': 'invalid_segment', **location})
                 continue
@@ -226,7 +234,7 @@ def assess(chunks: Sequence[Mapping], duration_s: float, *, chunk_s: float,
                                      'raw_end': end, 'corrected_end': bound})
                     end = bound
                 elif (final and ci == len(chunks) - 1 and ri == len(incoming) - 1 and raw_verified
-                        and len(rows) == ri and abs(deficit) <= _AUDIO_DURATION_TOLERANCE_S + _EPS
+                        and len(rows) + markers == ri and abs(deficit) <= _AUDIO_DURATION_TOLERANCE_S + _EPS
                         and _padding_end(start, end, bound, duration)):
                     correction = {'kind': 'timestamp_correction', 'chunk_idx': ci, 'local_idx': ri,
                                   'raw_end': end, 'corrected_end': bound, 'bound': bound,
