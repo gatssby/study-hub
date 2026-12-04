@@ -59,6 +59,19 @@ summary:focus-visible, a:focus-visible { outline: 3px solid oklch(.708 0 0 / .5)
 .services { padding: 1.5rem; display: flex; flex-direction: column; gap: 1rem; }
 .services h2 { font-size: 1.125rem; line-height: 1.75rem; font-weight: 400; }
 .service-list { display: flex; flex-wrap: wrap; gap: .5rem; }
+.card-title { font-size: 1.125rem; line-height: 1.75rem; font-weight: 400; }
+.dot { width: .5rem; height: .5rem; border-radius: 9999px; background: var(--muted); }
+.health-ok .dot { background: var(--green); } .health-warn .dot { background: var(--orange); } .health-fail .dot { background: var(--red); }
+.table-scroll { overflow-x: auto; }
+.discipline-table { width: 100%; border-collapse: collapse; font-size: .875rem; line-height: 1.25rem; }
+.discipline-table :is(th, td) { text-align: left; padding: .5rem .75rem .5rem 0; border-top: 1px solid var(--border); vertical-align: top; }
+.discipline-table th { font-weight: 500; color: var(--secondary); border-top: 0; }
+.discipline-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.discipline-table .lagging { color: var(--orange); }
+.discipline-table td:last-child { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-card .section-heading { flex-wrap: wrap; }
+.library-card .section-heading h2 { white-space: nowrap; }
+@media (max-width: 640px) { .discipline-table { min-width: 36rem; } .discipline-table td:last-child { max-width: 14rem; } }
 footer a { color: inherit; text-underline-offset: 2px; }
 .study-nav, .lesson-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .study-link, .library-more { display: inline-flex; align-items: center; gap: .5rem; padding: .5rem .75rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--card); color: var(--primary); text-decoration: none; font: inherit; }

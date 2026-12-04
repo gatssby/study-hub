@@ -64,18 +64,17 @@ describe('Dashboard read-only', () => {
     expect(screen.getByText('2.999')).toBeTruthy();
     vi.useRealTimers();
   });
-  it('shows real pace, ETA range, downloads and review reasons without repeating read-only prose', async () => {
-    const pace = { comparable_samples: 15, median_processing_per_audio: 2.6, remaining_active_audio_s: 5250298, unknown_duration_jobs: 4, ignored_jobs: 178, eta_seconds: 13665775, eta_low_seconds: 12000000, eta_high_seconds: 15000000, completed_24h: 8, audio_24h_s: 12801 };
-    render(<App load={async () => ({ ...snapshot, pace, downloads: { verified: 2997, error: 5, unavailable: 3, other: 0, verified_bytes: 439403911772 }, reviews: [{ discipline: 'Química', severity: 'grave', reasons: { bad_timestamp: 2 }, intervals: [[2091, 2121]], state: 'review' }] })} />);
-    await screen.findByText('2,6 min/min');
-    expect(screen.getByText(/~158 dias/)).toBeTruthy();
-    expect(screen.getByText(/139–174 dias/)).toBeTruthy();
-    expect(screen.getByText('8 aulas em 24 h')).toBeTruthy();
+  it('shows inferred audio, approvals, recovery and ETA from the observed throughput', async () => {
+    const throughput = { inferred_24h_s: 25856, inferred_7d_s: 210112, approved_24h: 8, approved_7d: 74, recovered_24h: 2, recovered_7d: 2, review_24h: 0, review_7d: 55, comparable_samples: 126, window_s: 604800, median_wall_per_audio: 2.759, audio_per_day_s: 30016, eta_seconds: 12342728 };
+    render(<App load={async () => ({ ...snapshot, throughput, pace: { remaining_active_audio_s: 4287959, ignored_jobs: 178 }, downloads: { verified: 2997, error: 5, unavailable: 3, other: 0, verified_bytes: 439403911772 }, reviews: [{ discipline: 'Química', severity: 'grave', reasons: { bad_timestamp: 2 }, intervals: [[2091, 2121]], state: 'review' }] })} />);
+    await screen.findByText('7,2 h de áudio inferido em 24 h');
+    expect(screen.getByText('58,4 h em 7 dias')).toBeTruthy();
+    expect(screen.getByText('8 aprovadas em 24 h (2 sem nova inferência)')).toBeTruthy();
+    expect(screen.getByText(/8,3 h de áudio\/dia · 2,8× a duração por aula/)).toBeTruthy();
+    expect(screen.getByText('ETA da fila: ~143 dias')).toBeTruthy();
     expect(screen.getByText('2.997 verificados')).toBeTruthy();
     expect(screen.getByText(/Química · grave · bad_timestamp ×2/)).toBeTruthy();
     expect(screen.getByText(/34:51–35:21/)).toBeTruthy();
-    expect(screen.queryByText('Observação somente leitura')).toBeNull();
-    expect(screen.queryByText('Somente leitura')).toBeNull();
   });
   it('renders OneDrive epoch-second observation as a real date, not 1970', async () => {
     render(<App load={async () => ({ ...snapshot, onedrive: { state: 'active', last_observed_at: 1794082879, pdf_sync: 'verified', transcript_sync: 'verified' } })} />);
@@ -90,8 +89,9 @@ describe('Dashboard read-only', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
   it('withholds ETA when samples are insufficient and surfaces a real storage warning', async () => {
-    render(<App load={async () => ({ ...snapshot, pace: { comparable_samples: 2, eta_seconds: null }, storage: { ...snapshot.storage, warning: 'low_reserve' } })} />);
-    await screen.findByText('Sem amostra suficiente');
+    render(<App load={async () => ({ ...snapshot, throughput: { comparable_samples: 2, eta_seconds: null, audio_per_day_s: null }, storage: { ...snapshot.storage, warning: 'low_reserve' } })} />);
+    await screen.findByText('ETA: sem amostra suficiente');
+    expect(screen.getByText('Ritmo indisponível')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toMatch(/abaixo da reserva do Whisper/);
   });
   it('preserves known service failures instead of labelling them unavailable', async () => {
@@ -117,6 +117,28 @@ describe('Dashboard read-only', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Detalhes de Transcrições' }));
     expect(screen.getByText(/45 graves/)).toBeTruthy();
     expect(screen.getByText(/Reavaliação automática: 2 publicadas · 40 mantidas · 1 erro/)).toBeTruthy();
+  });
+  it('shows integration health, current lesson checkpoints and per-discipline balance', async () => {
+    const nowMs = Date.parse('2026-12-04T22:30:00Z');
+    render(<App now={() => nowMs} load={async () => ({ ...snapshot, catalog: { lessons: 3322 },
+      integrations: { catalog: 'ok', downloads: 'ok', onedrive: 'ok', whisper: 'ok', api_fo: 'ok', mcp_anki: 'warn', tunnel: 'fail', disk: 'unknown' },
+      processing: { title: 'Análise Combinatória', discipline: 'Matemática', progress: 0.62, checkpoints_done: 2, checkpoints_total: 4, next_discipline: 'Métodos de Estudo' },
+      disciplines: [
+        { discipline: 'Física', total: 357, done: 37, review: 0, pending: 320, ready: 320, last_done_at: nowMs / 1000 - 3600, last_title: 'Ondulatória' },
+        { discipline: 'Biologia', total: 328, done: 2, review: 1, pending: 325, ready: 325, last_done_at: nowMs / 1000 - 72 * 3600, last_title: 'Bioquímica' },
+        { discipline: 'Química', total: 326, done: 0, review: 0, pending: 326, ready: 326, last_done_at: null, last_title: null }] })} />);
+    await screen.findByText('Processando agora');
+    expect(screen.getByText('Túnel OpenAI: falha')).toBeTruthy();
+    expect(screen.getByText('MCP Anki: atenção')).toBeTruthy();
+    expect(screen.getByText('Disco: indisponível')).toBeTruthy();
+    expect(screen.getByText('2 de 4 checkpoints concluídos')).toBeTruthy();
+    expect(screen.getByText('Próxima disciplina prevista: Métodos de Estudo')).toBeTruthy();
+    expect(screen.getByRole('progressbar', { name: 'Aula em processamento' }).getAttribute('aria-valuenow')).toBe('62');
+    expect(screen.getByText('3.322 aulas no catálogo')).toBeTruthy();
+    expect(screen.getByText('Bioquímica · há 3 d').className).toBe('lagging');
+    expect(screen.getByText('Ondulatória · há 1 h').className).toBe('secondary');
+    expect(screen.getByText('Nenhuma ainda')).toBeTruthy();
+    expect(screen.getByText('10,4%')).toBeTruthy();
   });
   it('does not invent health alerts when the health snapshot is unknown', async () => {
     render(<App load={async () => ({ ...snapshot, health: { observed_at: null, alerts: null } })} />);
