@@ -32,6 +32,7 @@ OVERLAP_SECONDS = 2
 CHUNK_TIMEOUT = 45 * 60
 RESERVE = 4 * 1024**3
 WORK_BYTES = 100 * 1024**2
+SOURCE_DURATION_TOLERANCE_S = 3.0
 MODEL_SHA256 = '64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2'
 WHISPER_FLAGS = ('-l', 'pt', '-t', '3', '-bs', '5', '-bo', '5', '-mc', '0', '-tp', '0',
                  '-tpi', '0', '-nth', '0.6', '-et', '2.4', '-lpt', '-1', '-ng', '-ojf', '-nf')
@@ -331,7 +332,9 @@ class Worker:
                 audio_end = min(audio_end, duration)
         except (subprocess.SubprocessError, TypeError, KeyError, ValueError) as exc:
             raise JobProblem('source_audio_probe_failed', review=True) from exc
-        if expected and abs(duration - float(expected)) > max(5, float(expected) * 0.05):
+        # Correct originals measure within [-1, +2) s of the catalog duration. The
+        # former 5% band admitted neighbour-lesson streams of similar length.
+        if expected and abs(duration - float(expected)) > SOURCE_DURATION_TOLERANCE_S:
             raise JobProblem('source_duration_mismatch', defer=True)
         return audio_end
 

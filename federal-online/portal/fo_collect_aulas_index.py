@@ -15,6 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urljoin
+from urllib.request import urlopen
 
 from fo_media_identity import canonical_media_url
 from fo_session_security import protect_storage_state, save_storage_state
@@ -488,6 +490,38 @@ def frame_hls_urls(page: Any, logger: Logger, source_ref: str = "", title: str =
     return html_urls
 
 
+# Correct catalog streams measure within [-1, +2) s of the player's duration;
+# every larger gap observed in production was a neighbour lesson's stream.
+STREAM_DURATION_TOLERANCE_S = 3.0
+
+
+def hls_playlist_seconds(url: str, timeout: float = 10.0) -> float | None:
+    """Sum of EXTINF of an HLS playlist (one master->variant hop); None if unknown."""
+    try:
+        for _ in range(2):
+            with urlopen(url, timeout=timeout) as response:
+                text = response.read(4_000_000).decode("utf-8", "replace")
+            if "#EXT-X-STREAM-INF" not in text:
+                parts = re.findall(r"#EXTINF:([\d.]+)", text)
+                return sum(float(p) for p in parts) if parts else None
+            variant = next((line for line in text.splitlines() if line and not line.startswith("#")), None)
+            if not variant:
+                return None
+            url = urljoin(url, variant)
+    except Exception:
+        return None
+    return None
+
+
+def stream_duration_mismatch(url: str, expected_s: float | None) -> bool:
+    """True only when the playlist is readable and contradicts the lesson's duration.
+    An unreadable playlist stays acceptable; the worker re-checks the original."""
+    if not expected_s:
+        return False
+    seconds = hls_playlist_seconds(url)
+    return seconds is not None and abs(seconds - float(expected_s)) > STREAM_DURATION_TOLERANCE_S
+
+
 def extract_video_stream_url(
     page: Any,
     logger: Logger,
@@ -497,33 +531,46 @@ def extract_video_stream_url(
     title: str = "",
     stale_keys: set[str] | None = None,
     timeout_s: float | None = None,
+    expected_s: float | None = None,
 ) -> str | None:
     """Pick this lesson's HLS stream, never one still left by the previous player.
 
     stale_keys holds streams visible before the click. A player that has not
     switched yet would otherwise hand the previous lesson's stream to this one.
+    The previous stream can also reappear under a different locator, so a
+    stream whose playlist duration contradicts expected_s is treated as stale.
     """
-    stale_keys = stale_keys or set()
-    fresh = lambda urls: [u for u in urls if canonical_media_url(normalize_hls_candidate(u)) not in stale_keys]
+    stale_keys = set(stale_keys or ())
+    key = lambda url: canonical_media_url(normalize_hls_candidate(url))
+    rejected: set[str] = set()
+
+    def pick(urls):
+        while True:
+            selected = choose_video_stream_url([u for u in urls if key(u) not in stale_keys | rejected])
+            if not selected or not stream_duration_mismatch(selected, expected_s):
+                return selected
+            rejected.add(key(selected))
+            logger.log(f"[video_stream] duracao divergente ignorada source_ref={source_ref} titulo={title or '-'}")
+
     deadline = time.time() + (STREAM_SWITCH_TIMEOUT_S if timeout_s is None else timeout_s)
     saw_stale = False
     while True:
         html_urls = frame_hls_urls(page, logger, source_ref, title)
-        selected = choose_video_stream_url(fresh(html_urls))
+        selected = pick(html_urls)
         if selected:
             logger.log(f"[video_stream] encontrado via frame source_ref={source_ref} titulo={title or '-'}")
             return selected
 
-        selected = choose_video_stream_url(fresh(network_urls or []))
+        selected = pick(network_urls or [])
         if selected:
             logger.log(f"[video_stream] encontrado via network source_ref={source_ref} titulo={title or '-'}")
             return selected
         saw_stale = saw_stale or bool(html_urls or network_urls)
-        if not stale_keys or not saw_stale or time.time() >= deadline:
+        if not (stale_keys or rejected) or not saw_stale or time.time() >= deadline:
             break
         page.wait_for_timeout(500)
 
-    if saw_stale and stale_keys:
+    if saw_stale and (stale_keys or rejected):
         logger.log(f"[video_stream] somente stream da aula anterior source_ref={source_ref} titulo={title or '-'}")
     else:
         logger.log(f"[video_stream] nao encontrado source_ref={source_ref} titulo={title or '-'}")
@@ -1317,6 +1364,7 @@ def collect_direct_videos(
                 source_ref=subject_group,
                 title=title_hint,
                 stale_keys=set() if same_media else stale_keys,
+                expected_s=parse_duration_seconds(current.get("controleDuracao")),
             )
             entry = build_entry(
                 subject_group=subject_group,

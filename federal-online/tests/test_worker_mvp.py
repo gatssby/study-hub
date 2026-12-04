@@ -147,3 +147,19 @@ def test_probe_accepts_short_declared_audio_tail_but_not_missing_audio(tmp_path,
         else:
             with pytest.raises(JobProblem, match='source_audio_timeline_mismatch'):
                 worker.probe(Path('/unused'), 726)
+
+
+@pytest.mark.parametrize('listed,ok', [(2201, True), (2199, True), (2205, False), (2083, False), (2097, False)])
+def test_probe_rejects_a_neighbour_stream_inside_the_former_five_percent_band(tmp_path, listed, ok):
+    # 2201.6 s original: listed 2083/2097 s are real neighbour durations within 5%.
+    def ffprobe(args, **kwargs):
+        return SimpleNamespace(stdout=json.dumps({'format': {'start_time': 0, 'duration': 2201.6},
+                                                   'streams': [{'start_time': 0, 'duration': 2201.6}]}))
+    cfg = Config(tmp_path, tmp_path / 'hub.sqlite3', Path('/unused'), Path('/unused'))
+    with leader_lock(tmp_path) as fd:
+        worker = Worker(cfg, None, fd, runner=ffprobe)
+        if ok:
+            assert worker.probe(Path('/unused'), listed) == 2201.6
+        else:
+            with pytest.raises(JobProblem, match='source_duration_mismatch'):
+                worker.probe(Path('/unused'), listed)

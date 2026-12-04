@@ -15,6 +15,8 @@ from fo_media_identity import canonical_media_url
 
 STATE = Path(os.environ.get('FO_STATE_ROOT', '/home/ubuntu/study-hub-state/federal-online'))
 RESERVE = 4 * 1024**3
+# Correct streams measure within [-1, +2) s of the catalog duration (production audit).
+STREAM_DURATION_TOLERANCE_S = 3.0
 
 
 class SourceDurationMismatch(RuntimeError):
@@ -185,16 +187,24 @@ def main():
                 manifest['items'][key]={'revision':version,'status':'existing_remote_verified','remote_path':destination,'size':existing,'source':'remote_inventory_revision_path','checked_at':time.time()}
                 atomic_json(manifest_path,manifest)
                 continue
-            if not local.exists() and previous.get('status') in ('error','unavailable'):
-                # Repeatedly downloading a source already shorter than catalog
-                # cannot repair it. Probe BEFORE touching its known partial.
-                probe=subprocess.run(['ffprobe','-v','quiet','-show_entries','format=duration',
-                                      '-of','json',row['video_stream_url']],
-                                     capture_output=True,text=True,check=True,timeout=45)
-                source_duration=float(json.loads(probe.stdout).get('format',{}).get('duration') or 0)
+            if not local.exists():
+                # Probe BEFORE downloading or touching a known partial: a source
+                # shorter than catalog cannot be repaired by retrying, and a stream
+                # whose duration contradicts the lesson is a neighbour's video.
+                retrying=previous.get('status') in ('error','unavailable')
+                try:
+                    probe=subprocess.run(['ffprobe','-v','quiet','-show_entries','format=duration',
+                                          '-of','json',row['video_stream_url']],
+                                         capture_output=True,text=True,check=True,timeout=45)
+                except subprocess.SubprocessError:
+                    if retrying:raise
+                    probe=None
+                source_duration=float(json.loads(probe.stdout).get('format',{}).get('duration') or 0) if probe else 0
                 expected=float(row.get('duracao_segundos') or 0)
-                if expected and source_duration and source_duration<expected*0.95:
+                if expected and source_duration and retrying and source_duration<expected*0.95:
                     raise SourceDurationMismatch('source metadata shorter than catalog')
+                if expected and source_duration and abs(source_duration-expected)>STREAM_DURATION_TOLERANCE_S:
+                    raise SourceDurationMismatch('stream duration contradicts catalog')
             discard_recoverable_partial(tmp, key, log, revision=version)
             candidate=core.build_candidates([row],tmp_dir=tmp,rclone_remote='onedrive:',remote_base='Federal Online/'+course)[0]
             candidate.tmp_partial_path=local.with_suffix('.partial.mp4');candidate.tmp_final_path=local
