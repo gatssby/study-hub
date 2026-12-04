@@ -9,11 +9,11 @@ Somente: (1) coleta e atualização automáticas do Federal Online; (2) transcri
 
 Detalhes, causas e rollback: `federal-online/transcription/ACTIVATION.md` (seção Sprint 1). Commits: `7d276c4` (catálogo: stream da aula anterior), `f34adf5` (Round Robin persistente + fonte de outra aula inelegível), `14ef623` (vídeo: revisão já enviada não é baixada de novo), `ff69d76` (QA: marcador musical `♫` não bloqueia a aula).
 
-Bloqueio externo: túnel do Plugin — as duas credenciais na VPS são recusadas pela OpenAI (projeto arquivado / chave inválida). Requer nova chave de projeto criada por humano.
+**Túnel externo recuperado (04/12/2026, 21:43 UTC).** Nova chave de projeto instalada atomicamente, com rollback protegido; perfil existente usa a variável de ambiente, sem alteração de tunnel ID. Serviço reiniciado isoladamente, readiness HTTP 200, metadata aceita pelo control plane. Validação externa via Plugin ChatGPT: `fo_get_sync_status` retornou 126 transcrições atuais, `fo_get_transcript` retornou segmentos com timestamps e QA aprovado, `fo_search_transcripts` retornou resultados, `anki_health` retornou ok. Whisper e API FO permaneceram ativos. Aviso de descoberta OAuth local não impediu os testes; não foi corrigido. Nenhum segredo versionado.
 
 ### Sprint 2 — pendências
 
-- [ ] Túnel: instalar chave de projeto válida (ação humana) e validar o MCP pelo túnel real.
+- [x] Túnel: nova chave instalada e MCP validado pelo túnel real em 04/12/2026.
 - [ ] Confirmar na coleta de catálogo pós-correção (primeira às 21:01 UTC de 04/12) que `media_changed` cai para perto de zero e que nenhuma aula recebe stream de outra.
 - [ ] Persistir o QuickXor em `transcript_source_bindings` para reaproveitar transcrição aprovada quando a aula volta ao mesmo original (46 aprovadas ficaram em versões antigas durante a oscilação).
 - [ ] Revisar os 8 reviews restantes de versões atuais (`bad_timestamp`/`token_repetition`) com evidência; não afrouxar critérios. (37 reviews no total; 29 são de versões substituídas.)
