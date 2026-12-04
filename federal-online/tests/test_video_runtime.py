@@ -19,6 +19,15 @@ def test_download_budget_preserves_reserve():
     with pytest.raises(RuntimeError): allowed_bytes(3_000, 4_000)
 
 
+def test_returning_revision_reuses_uploaded_original_instead_of_redownloading():
+    from video_runtime import uploaded_revision
+    dest = 'onedrive:Federal Online/c/Bio/key/rev/Aula.mp4'
+    assert uploaded_revision(dest, {'c/Bio/key/rev/Aula.mp4': {'Size': 123}}) == 123
+    assert uploaded_revision(dest, {'c/Bio/key/rev/Aula.mp4': {'Size': 0}}) is None
+    assert uploaded_revision(dest, {'c/Bio/key/other/Aula.mp4': {'Size': 123}}) is None
+    assert uploaded_revision(dest, {}) is None
+
+
 def test_remote_verification_failure_keeps_staged_video(tmp_path):
     from video_runtime import verify_upload
     video = tmp_path / 'lesson.mp4'

@@ -66,6 +66,18 @@ def verify_upload(local, remote, runner=subprocess.run):
         runner(['rclone','check',str(view),parent,'--files-from-raw',str(listing),'--one-way','--download','--retries','3'],check=True,capture_output=True,text=True,timeout=7200)
 
 
+def uploaded_revision(destination, remote):
+    """Size of an already uploaded copy of this exact revision path, else None.
+
+    The path is content-addressed by lesson identity and revision, so a lesson
+    whose catalog stream returns to an earlier revision needs no new download
+    and must not overwrite the existing original.
+    """
+    observed = remote.get(destination.removeprefix('onedrive:Federal Online/'))
+    size = observed.get('Size') if observed else None
+    return size if isinstance(size, int) and size > 0 else None
+
+
 def atomic_json(path, data):
     path.parent.mkdir(parents=True,exist_ok=True)
     tmp = path.with_suffix(path.suffix+'.tmp')
@@ -168,6 +180,11 @@ def main():
             hierarchy='/'.join(core.source_ref_to_parts(core.source_ref_from_aula(row)))
             destination=f'onedrive:Federal Online/{course}/{hierarchy}/{key}/{version}/{title}.mp4'
             local=tmp/f'{key}-{version}.mp4'
+            existing=None if local.exists() else uploaded_revision(destination,remote)
+            if existing:
+                manifest['items'][key]={'revision':version,'status':'existing_remote_verified','remote_path':destination,'size':existing,'source':'remote_inventory_revision_path','checked_at':time.time()}
+                atomic_json(manifest_path,manifest)
+                continue
             if not local.exists() and previous.get('status') in ('error','unavailable'):
                 # Repeatedly downloading a source already shorter than catalog
                 # cannot repair it. Probe BEFORE touching its known partial.
