@@ -13,7 +13,10 @@ import sqlite3
 import sys
 import time
 from typing import Sequence
+import unicodedata
 import uuid
+
+from portal.fo_media_identity import canonical_media_url
 
 from .disciplines import discipline_for, pedagogical_key
 from .onedrive import QUICKXOR_TYPE, normalize_quickxor, rclone_quickxor
@@ -73,6 +76,41 @@ def _install_queue_schema(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS transcription_source_deferrals(
         lesson_id TEXT,version INTEGER,remote_path TEXT,size INTEGER,reason TEXT,
         retry_after REAL,observed_at REAL,PRIMARY KEY(lesson_id,version))''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS transcription_rr_cursor(id INTEGER PRIMARY KEY CHECK(id=1),
+        last_discipline TEXT,cycle INTEGER,updated_at REAL)''')
+    conn.execute('INSERT OR IGNORE INTO transcription_rr_cursor VALUES(1,NULL,0,0)')
+
+
+def _discipline_order(name):
+    return unicodedata.normalize('NFKD', name or '').encode('ascii', 'ignore').decode().casefold(), name or ''
+
+
+def _round_robin(jobs, last_discipline):
+    '''Next discipline after the persisted cursor, then its first lesson pedagogically.'''
+    groups = {}
+    for job in jobs:
+        groups.setdefault(job['discipline'], []).append(job)
+    names = sorted(groups, key=_discipline_order)
+    after = [n for n in names if last_discipline is None
+             or _discipline_order(n) > _discipline_order(last_discipline)]
+    name = (after or names)[0]
+    return min(groups[name], key=pedagogical_key), bool(last_discipline) and not after
+
+
+def _first_stream_media(conn):
+    '''Canonical stream -> media IDs on whose FIRST observation it appeared.
+
+    The portal player can hand a lesson its predecessor's stream. A stream first
+    seen on a different media item is not proof of this lesson's audio.
+    '''
+    owners, seen = {}, set()
+    for lid, media, url in conn.execute('''SELECT r.lesson_id,l.media_id,r.video_url
+            FROM lesson_revisions r JOIN lessons l USING(lesson_id)
+            WHERE r.video_url IS NOT NULL ORDER BY r.lesson_id,r.version,r.id'''):
+        if lid not in seen:
+            seen.add(lid)
+            owners.setdefault(canonical_media_url(url), set()).add(media)
+    return owners
 
 
 def valid_source(path, size):
@@ -101,11 +139,16 @@ def _eligible_sources(conn):
         if 'transcription_discipline_exclusions' in tables else set()
     rows = [dict(row) for row in conn.execute('''
         SELECT l.lesson_id,l.version,l.course_id,l.subject,l.front,l.module,l.title,l.item_id,
-               l.duration_s,s.revision,s.remote_path,s.size
+               l.duration_s,l.media_id,l.video_url,s.revision,s.remote_path,s.size
         FROM lessons l JOIN lesson_video_sources s USING(lesson_id)
         WHERE l.present=1 AND l.media_type='video' AND s.available=1
           AND s.revision=CAST(l.version AS TEXT) AND s.size>0
         ORDER BY l.first_seen,l.lesson_id''') if valid_source(row['remote_path'], row['size'])]
+    owners = _first_stream_media(conn) if 'lesson_revisions' in tables else {}
+    rows = [r for r in rows if not r['video_url']
+            or not (owners.get(canonical_media_url(r['video_url']), set()) - {r['media_id']})]
+    for row in rows:
+        del row['media_id'], row['video_url']
     # A verified portal identity owns its path even if its discipline is excluded.
     # Protected historical provisional aliases retain metadata, never a second job.
     claimed = {r['remote_path'] for r in rows if not r['course_id'].startswith('remote:')}
@@ -230,7 +273,11 @@ class TranscriptionQueue:
                 jobs.append({**dict(row), **source})
             if not jobs:
                 return None
-            job = min(jobs, key=lambda r: (r['created_at'] or '', pedagogical_key(r)))
+            cursor = self.c.execute('SELECT last_discipline FROM transcription_rr_cursor WHERE id=1').fetchone()
+            job, wrapped = _round_robin(jobs, cursor[0] if cursor else None)
+            self.c.execute('''INSERT INTO transcription_rr_cursor VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE
+                SET last_discipline=excluded.last_discipline,cycle=COALESCE(cycle,0)+excluded.cycle,
+                updated_at=excluded.updated_at''', (job['discipline'], int(wrapped), now))
             token = uuid.uuid4().hex
             _bind_job(self.c, _key(job), job, token)
             self.c.execute('''UPDATE transcription_jobs SET state='leased',lease_owner=?,lease_until=?,
