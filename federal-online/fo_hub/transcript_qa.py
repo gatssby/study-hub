@@ -17,7 +17,10 @@ _GAP_WARN_S = 8.0
 _GAP_BLOCK_S = 60.0  # only a long unexplained absence blocks a full lesson
 _LOCAL_OVERLAP_S = 2.5
 _SHORT_QUIET_TEXT_WARNING_S = 5.0
-_MINOR_TIMESTAMP_OVERRUN_S = 0.05
+# Whisper estimates the end of a chunk's last row; when the audio ends mid-utterance
+# it lands up to ~0.8 s past the measured WAV end (8/8 production reviews, Dec 2026).
+# Clamp only that row, raw-verified, starting inside the audio; larger overruns block.
+_MINOR_TIMESTAMP_OVERRUN_S = 1.0
 _MUSIC_MARKER_CHARS = frozenset('♪♫♬ ')
 
 

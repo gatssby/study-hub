@@ -144,7 +144,7 @@ def test_other_out_of_bounds_timestamps_are_not_clamped(variant):
         second.update(start=30, end=60)
         first['raw']['transcription'][-1]['offsets'].update({'from': 30000, 'to': 60000})
     elif variant in ('not_30s_padding', 'small_overrun'):
-        second['end'] = 42 if variant == 'not_30s_padding' else 30.1
+        second['end'] = 42 if variant == 'not_30s_padding' else 31.5
         first['raw']['transcription'][-1]['offsets']['to'] = round(second['end'] * 1000)
     else:
         first['segments'][0]['end'] = 30.001
@@ -300,6 +300,26 @@ def test_minor_decoder_timestamp_rounding_is_not_a_content_failure():
     assert result[-1]['end'] == 10.0
     assert 'timestamp_rounding' in kinds(qa, 'warnings')
     _, qa = assess([chunk(0, 10, *rows, raw=False)], 10)
+    assert 'bad_timestamp' in kinds(qa, 'blockers')
+
+
+@pytest.mark.parametrize('end,passed', [(30.77, True), (31.0, True), (31.01, False)])
+def test_decoder_end_overrun_at_cut_audio_is_clamped_only_within_one_second(end, passed):
+    # Production shape: the lesson audio ends mid-utterance; the decoder places
+    # the last row's end just past the measured WAV end.
+    rows = [row(0, 27.5, 'Início da aula.'), row(28.2, end, 'Fim da frase cortada.')]
+    result, qa = assess([chunk(0, 30, *rows, raw=True)], 30)
+    assert qa['passed'] is passed
+    if passed:
+        assert result[-1] == row(28.2, 30, 'Fim da frase cortada.')
+        assert [w['raw_end'] for w in qa['warnings'] if w['kind'] == 'timestamp_rounding'] == [end]
+    else:
+        assert 'bad_timestamp' in kinds(qa, 'blockers')
+
+
+def test_overrun_on_a_row_that_is_not_the_chunk_last_still_blocks():
+    rows = [row(0, 30.5, 'Primeira.'), row(29, 30, 'Segunda.')]
+    _, qa = assess([chunk(0, 30, *rows, raw=True)], 30)
     assert 'bad_timestamp' in kinds(qa, 'blockers')
 
 
