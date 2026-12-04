@@ -37,6 +37,7 @@ RESET_TABLES = ('transcript_segments', 'transcript_source_bindings', 'transcript
                 'transcription_rr_cursor', 'transcription_breaker',
                 'transcription_job_phases', 'transcription_review_log')
 RESET_WRITE_TABLES = {*RESET_TABLES, 'transcription_mvp_reset'}
+INTERRUPTED = 'interrupted'
 
 
 class LeaseLost(RuntimeError):
@@ -69,6 +70,19 @@ def _install_queue_schema(conn):
         conn.execute(statement)
     if 'retry_at' not in {r[1] for r in conn.execute('PRAGMA table_info(transcription_jobs)')}:
         conn.execute('ALTER TABLE transcription_jobs ADD COLUMN retry_at REAL')
+    # Byte identity of the transcribed original. Nullable: never invent history.
+    # Rollback: ALTER TABLE transcript_source_bindings DROP COLUMN <name>.
+    bound = {r[1] for r in conn.execute('PRAGMA table_info(transcript_source_bindings)')}
+    for column in ('quickxor', 'source_sha256'):
+        if column not in bound:
+            conn.execute(f'ALTER TABLE transcript_source_bindings ADD COLUMN {column} TEXT')
+    if 'source_sha256' not in bound:
+        # The worker recorded the downloaded original's SHA-256 in each QA at
+        # publication; QuickXor was not kept and stays NULL for those rows.
+        conn.execute('''UPDATE transcript_source_bindings SET source_sha256=(
+            SELECT json_extract(t.qa_json,'$.source_sha256') FROM transcripts t
+            WHERE t.lesson_id=transcript_source_bindings.lesson_id
+              AND t.version=transcript_source_bindings.version AND json_valid(t.qa_json))''')
     conn.execute('''CREATE TABLE IF NOT EXISTS transcription_job_bindings(
         lesson_id TEXT NOT NULL, version INTEGER NOT NULL, revision TEXT NOT NULL,
         remote_path TEXT NOT NULL, size INTEGER NOT NULL, lease_token TEXT,
@@ -239,9 +253,15 @@ class TranscriptionQueue:
             return self._reconcile(_eligible_sources(self.c))
 
     def _recover(self, now=None):
+        # An interrupted lesson resumes first, from its checkpoints, exactly once:
+        # a lesson interrupted again ('interrupted_again') rejoins the normal
+        # rotation so a crash loop cannot starve the queue.
         where = '' if now is None else ' AND (lease_until IS NULL OR lease_until<=?)'
-        return self.c.execute('''UPDATE transcription_jobs SET state='queued',progress=0,
-            lease_owner=NULL,lease_until=NULL,retry_at=NULL,updated_at=? WHERE state='leased' ''' + where,
+        return self.c.execute(f'''UPDATE transcription_jobs SET state='queued',progress=0,
+            lease_owner=NULL,lease_until=NULL,retry_at=NULL,updated_at=?,
+            last_error=CASE WHEN last_error IN ('{INTERRUPTED}','{INTERRUPTED}_again')
+                THEN '{INTERRUPTED}_again' ELSE '{INTERRUPTED}' END
+            WHERE state='leased' ''' + where,
                               (_now(),) if now is None else (_now(), now)).rowcount
 
     def recover(self) -> int:
@@ -273,11 +293,27 @@ class TranscriptionQueue:
                 jobs.append({**dict(row), **source})
             if not jobs:
                 return None
-            cursor = self.c.execute('SELECT last_discipline FROM transcription_rr_cursor WHERE id=1').fetchone()
-            job, wrapped = _round_robin(jobs, cursor[0] if cursor else None)
-            self.c.execute('''INSERT INTO transcription_rr_cursor VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE
-                SET last_discipline=excluded.last_discipline,cycle=COALESCE(cycle,0)+excluded.cycle,
-                updated_at=excluded.updated_at''', (job['discipline'], int(wrapped), now))
+            # Out of turn, without moving the cursor: the interrupted lesson (its
+            # discipline already had this round's turn), then lessons whose current
+            # original is the one an approved transcript of an older version was
+            # bound to (a download and a SHA-256 check, never a new inference).
+            approved = {tuple(r) for r in self.c.execute(f'''SELECT b.lesson_id,b.version,b.remote_path,b.size
+                FROM transcript_source_bindings b JOIN transcripts t USING(lesson_id,version)
+                WHERE t.corpus='{ACCEPTED_CORPUS}' AND json_valid(t.qa_json)
+                  AND json_extract(t.qa_json,'$.passed')=1
+                  AND json_extract(t.qa_json,'$.source_sha256') IS NOT NULL''')}
+            reusable = {(lid, path, size) for lid, _, path, size in approved}
+            priority = ([j for j in jobs if j['last_error'] == INTERRUPTED]
+                        or [j for j in jobs if (j['lesson_id'], j['remote_path'], j['size']) in reusable
+                            and (j['lesson_id'], j['version'], j['remote_path'], j['size']) not in approved])
+            if priority:
+                job = min(priority, key=lambda j: (j['updated_at'] or '', j['lesson_id']))
+            else:
+                cursor = self.c.execute('SELECT last_discipline FROM transcription_rr_cursor WHERE id=1').fetchone()
+                job, wrapped = _round_robin(jobs, cursor[0] if cursor else None)
+                self.c.execute('''INSERT INTO transcription_rr_cursor VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE
+                    SET last_discipline=excluded.last_discipline,cycle=COALESCE(cycle,0)+excluded.cycle,
+                    updated_at=excluded.updated_at''', (job['discipline'], int(wrapped), now))
             token = uuid.uuid4().hex
             _bind_job(self.c, _key(job), job, token)
             self.c.execute('''UPDATE transcription_jobs SET state='leased',lease_owner=?,lease_until=?,
@@ -341,7 +377,35 @@ class TranscriptionQueue:
                            (state, attempts, reason, retry_at, _now(), *_key(job)))
             return state
 
-    def finish(self, job, owner, segments, qa, source) -> None:
+    def approved_for_source(self, job, source_sha256, quickxor):
+        '''Approved transcript of another version of this lesson made from these exact bytes.
+
+        SHA-256 of the downloaded original is the proof; QuickXor and size only
+        have to be consistent. Missing or conflicting evidence means no reuse.
+        '''
+        if not (isinstance(source_sha256, str) and re.fullmatch(r'[0-9a-f]{64}', source_sha256)):
+            return None
+        for row in self.c.execute(f'''SELECT t.version,t.qa_json,b.size,b.quickxor,b.source_sha256
+                FROM transcripts t JOIN transcript_source_bindings b USING(lesson_id,version)
+                WHERE t.lesson_id=? AND t.version<>? AND t.corpus='{ACCEPTED_CORPUS}'
+                  AND t.model='whisper-large-v3' ORDER BY t.version DESC''', _key(job)):
+            try:
+                qa = json.loads(row['qa_json'])
+            except (TypeError, ValueError):
+                continue
+            if (not isinstance(qa, dict) or qa.get('passed') is not True or qa.get('blockers')
+                    or qa.get('source_sha256') != source_sha256 or row['size'] != job['size']
+                    or row['source_sha256'] not in (None, source_sha256)
+                    or row['quickxor'] not in (None, quickxor)):
+                continue
+            segments = [dict(s) for s in self.c.execute('''SELECT start,end,text FROM transcript_segments
+                WHERE lesson_id=? AND version=? ORDER BY idx''', (job['lesson_id'], row['version']))]
+            if segments:
+                return segments, {**qa, 'reused_from': {'version': row['version'],
+                                                        'source_sha256': source_sha256}}
+        return None
+
+    def finish(self, job, owner, segments, qa, source, quickxor=None) -> None:
         if qa.get('passed') is not True or qa.get('blockers') or not segments:
             raise TranscriptRejected('approved, non-empty transcript required')
         with _write(self.c):
@@ -361,8 +425,9 @@ class TranscriptionQueue:
                     raise TranscriptRejected('invalid transcript segment')
                 last_start = start
             self.store._write_transcript(*_key(job), segments, 'whisper-large-v3', ACCEPTED_CORPUS, qa)
-            self.c.execute('INSERT OR REPLACE INTO transcript_source_bindings VALUES(?,?,?,?,?)',
-                           (*_key(job), *_identity(held)))
+            self.c.execute('''INSERT OR REPLACE INTO transcript_source_bindings(lesson_id,version,
+                revision,remote_path,size,quickxor,source_sha256) VALUES(?,?,?,?,?,?,?)''',
+                           (*_key(job), *_identity(held), quickxor, qa.get('source_sha256')))
             self.c.execute('''UPDATE transcription_jobs SET state='done',progress=1,lease_owner=NULL,
                 lease_until=NULL,last_error=NULL,retry_at=NULL,updated_at=? WHERE lesson_id=? AND version=?''',
                            (_now(), *_key(job)))

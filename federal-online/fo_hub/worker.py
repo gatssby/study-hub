@@ -346,11 +346,22 @@ class Worker:
         processed = time.monotonic()
         source_sha = file_sha256(video)
         duration = self.probe(video, job['duration_s'])
+        source = {k: job[k] for k in SOURCE_FIELDS}
+        previous = self.queue.approved_for_source(job, source_sha, quickxor)
+        if previous is not None:
+            # Same lesson, byte-identical original: republish its approved
+            # transcript (QA, timestamps, provenance) instead of re-decoding.
+            segments, qa = previous
+            self.require_auth()
+            self.verify_remote(job, quickxor)
+            self.queue.finish(job, self.owner, segments, qa, source, quickxor)
+            return {'state': 'done', 'outcome': qa.get('outcome'),
+                    'reused_version': qa['reused_from']['version'], 'audio_s': round(duration, 3),
+                    'download_s': round(download_s, 3), 'reused_chunks': 0}
         runtime = file_identity(cfg.binary)
         if file_identity(cfg.model) != MODEL_SHA256:
             raise PermissionError('model identity changed')
         signature = digest([3, runtime, MODEL_SHA256, WHISPER_FLAGS, CHUNK_SECONDS, OVERLAP_SECONDS])
-        source = {k: job[k] for k in SOURCE_FIELDS}
         chunks = []
         reused = 0
         offset = 0.0
@@ -407,7 +418,7 @@ class Worker:
         began_publish = time.monotonic()
         if qa['passed']:
             self.verify_remote(job, quickxor)
-            self.queue.finish(job, self.owner, segments, qa, source)
+            self.queue.finish(job, self.owner, segments, qa, source, quickxor)
             state = 'done'
         else:
             state = self.queue.review(job, self.owner, qa)
