@@ -26,11 +26,12 @@ Detalhes e evidências: `federal-online/transcription/ACTIVATION.md`, seção Sp
 
 ### Sprint 3 — preparado, não iniciado
 
+- [ ] Round Robin: só 3 inferências reais desde a restauração (Matemática → Métodos de Estudo → Literatura retomada, próxima Português); confirmar a distribuição em ≥ 1 ciclo completo pelo painel por disciplina.
 - [ ] Estabilidade prolongada: 7 dias sem intervenção; conferir diariamente fila, leases, reinícios, `media_changed` por coleta e alertas do dashboard.
 - [ ] Catálogo: confirmar que as recoletas automáticas do Semiextensivo, Intensivo e Matemática Básica zeraram as 254 divergências restantes (auditoria de playlists da seção Sprint 2 do runbook).
 - [ ] Qualidade acadêmica por amostragem: WER/CER com referência humana em amostra estratificada por disciplina; QA técnico não substitui isso.
 - [ ] Recuperação de falhas: reboot completo da VPS (até hoje só restart de unit), queda de OneDrive e expiração de sessão do portal.
-- [ ] Throughput: ≈30 mil s de áudio/dia observados com fila de ≈4,3 M s (ETA ≈ 140 dias); avaliar threads/agendamento sem trocar o modelo.
+- [ ] Throughput: ≈30 mil s de áudio/dia observados (126 amostras, mediana 2,76 s de processamento por s de áudio) com fila de ≈4,5 M s (ETA ≈ 150 dias); avaliar threads/agendamento sem trocar o modelo.
 - [ ] Consolidar `feat/study-hub-migration` em `main` (separar o trabalho Anki pendente do workspace).
 - [ ] PDFs: revisão das páginas OCR bloqueadas.
 
