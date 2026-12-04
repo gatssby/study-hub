@@ -1,5 +1,5 @@
 # Study Hub — roadmap UI e observabilidade
-Atualização: 04/12/2026 UTC. Documento ativo. A seção "Sprint 1" abaixo é o estado vigente; todas as seções posteriores são histórico técnico preservado, não instruções atuais (inclui Parakeet/revisor acústico, Cronograma FO e gates anteriores ao MVP).
+Atualização: 04/12/2026 UTC. Documento ativo. As seções "Sprint 1" e "Sprint 2" abaixo são o estado vigente; todas as seções posteriores são histórico técnico preservado, não instruções atuais (inclui Parakeet/revisor acústico, Cronograma FO e gates anteriores ao MVP).
 
 ## Escopo definitivo do MVP
 
@@ -11,21 +11,27 @@ Detalhes, causas e rollback: `federal-online/transcription/ACTIVATION.md` (seç�
 
 **Túnel externo recuperado (04/12/2026, 21:43 UTC).** Nova chave de projeto instalada atomicamente, com rollback protegido; perfil existente usa a variável de ambiente, sem alteração de tunnel ID. Serviço reiniciado isoladamente, readiness HTTP 200, metadata aceita pelo control plane. Validação externa via Plugin ChatGPT: `fo_get_sync_status` retornou 126 transcrições atuais, `fo_get_transcript` retornou segmentos com timestamps e QA aprovado, `fo_search_transcripts` retornou resultados, `anki_health` retornou ok. Whisper e API FO permaneceram ativos. Aviso de descoberta OAuth local não impediu os testes; não foi corrigido. Nenhum segredo versionado.
 
-### Sprint 2 — pendências
+### Sprint 2 — homologação e estabilização (04/12/2026)
+
+Detalhes e evidências: `federal-online/transcription/ACTIVATION.md`, seção Sprint 2. Commits: `ab0f4ae` (retomada prioritária + reuso por SHA-256 do original), `e4a9b8d` (QA: excesso < 1 s na última linha), `8f555dc` (teste da unit), `93cf664` (guarda de duração do stream), `af4d71a`/`d9227e2` (dashboard).
 
 - [x] Túnel: nova chave instalada e MCP validado pelo túnel real em 04/12/2026.
-- [ ] Confirmar na coleta de catálogo pós-correção (primeira às 21:01 UTC de 04/12) que `media_changed` cai para perto de zero e que nenhuma aula recebe stream de outra.
-- [ ] Persistir o QuickXor em `transcript_source_bindings` para reaproveitar transcrição aprovada quando a aula volta ao mesmo original (46 aprovadas ficaram em versões antigas durante a oscilação).
-- [ ] Revisar os 8 reviews restantes de versões atuais (`bad_timestamp`/`token_repetition`) com evidência; não afrouxar critérios. (37 reviews no total; 29 são de versões substituídas.)
-- [ ] Ao parar o worker por manutenção, ajustar o cursor para que a aula interrompida retome no mesmo turno (hoje ela espera a próxima rodada da disciplina; checkpoints são preservados).
-- [ ] Dashboard: indicador de distribuição por disciplina/Round Robin, throughput 24 h/7 d, ETA; distinguir reviews atuais de versões antigas.
-- [ ] Limpeza auditada de `tmp/` (130 MB de fixtures e perfis Playwright antigos) e das units `study-hub-fo-mission-*`/`privacy-v5` em estado failed.
-- [ ] Repasse das 7+8 falhas de teste preexistentes (rebuild, PDF, privacidade/integração) e dependências de teste ausentes do ambiente local.
+- [x] Coleta completa do Extensivo (1.214 aulas) com a guarda de duração: 153 `media_changed`, todas correções conferidas por playlist; nenhuma aprovada superada; 0 streams contraditórios no checkpoint final. A correção `7d276c4` sozinha ainda deixava ~4% de streams vizinhos.
+- [x] QuickXor + SHA-256 nos vínculos de fonte; das 46 aprovadas em versões antigas: 6 recuperadas, 30 não recuperáveis (outro original), 10 inconclusivas (privadas).
+- [x] Aula interrompida retoma primeiro, sem mover o cursor; reinterrupção volta ao rodízio. Observado em produção no restart de 22:53 UTC.
+- [x] 8 reviews atuais: causa determinística (`bad_timestamp` < 1 s no fim do último bloco), corrigida no QA sem afrouxar outros critérios; requalificação a partir de checkpoints completos.
+- [x] Dashboard: disciplinas, job atual/checkpoints, throughput 24 h/7 d, ETA condicionada a amostras, integrações funcionais.
+- [x] Limpeza auditada de `tmp/` e units transitórias failed do Study Hub.
+- [x] Testes: suíte integrada (FO + Study Hub + MCP) 678 aprovados, observer 26, frontend 24; expectativa obsoleta de `test_units.py` corrigida. A falha restante do Anki vem de alterações locais não commitadas (HEAD: 183 aprovados).
 
-### Sprint 3 — pendências
+### Sprint 3 — preparado, não iniciado
 
-- [ ] Medir precisão acadêmica (WER com referência humana em amostra estratificada por disciplina); QA técnico não substitui isso.
-- [ ] Avaliar throughput (≈8,5 h de áudio/dia hoje; fila ≈2.600 aulas) e opções sem trocar de modelo (threads, janelas, agendamento).
+- [ ] Estabilidade prolongada: 7 dias sem intervenção; conferir diariamente fila, leases, reinícios, `media_changed` por coleta e alertas do dashboard.
+- [ ] Catálogo: confirmar que as recoletas automáticas do Semiextensivo, Intensivo e Matemática Básica zeraram as 254 divergências restantes (auditoria de playlists da seção Sprint 2 do runbook).
+- [ ] Qualidade acadêmica por amostragem: WER/CER com referência humana em amostra estratificada por disciplina; QA técnico não substitui isso.
+- [ ] Recuperação de falhas: reboot completo da VPS (até hoje só restart de unit), queda de OneDrive e expiração de sessão do portal.
+- [ ] Throughput: ≈30 mil s de áudio/dia observados com fila de ≈4,3 M s (ETA ≈ 140 dias); avaliar threads/agendamento sem trocar o modelo.
+- [ ] Consolidar `feat/study-hub-migration` em `main` (separar o trabalho Anki pendente do workspace).
 - [ ] PDFs: revisão das páginas OCR bloqueadas.
 
 ## MVP de transcrição em produção — 23/11/2026 UTC

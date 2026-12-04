@@ -28,7 +28,7 @@ Somente quatro funções: coleta automática do Federal Online, transcrição co
 
 ## Transcrição
 
-Em produção desde 23/11/2026: um worker permanente (`study-hub-fo-transcription.service`), corpus `whisper_mvp_v1`, publicação automática após QA. Runbook, histórico e decisões: `federal-online/transcription/ACTIVATION.md`. Roadmap: `docs/superpowers/plans/2026-11-07-study-hub-ui-roadmap.md`.
+Em produção desde 23/11/2026: um worker permanente (`study-hub-fo-transcription.service`), corpus `whisper_mvp_v1`, publicação automática após QA. Uma aula por disciplina por rodada; a aula interrompida retoma primeiro pelos checkpoints. Transcrição aprovada é reaproveitada só quando o original tem o mesmo SHA-256; streams/originais cuja duração diverge da aula em mais de 3 s são rejeitados. Runbook, histórico e decisões: `federal-online/transcription/ACTIVATION.md`. Roadmap: `docs/superpowers/plans/2026-11-07-study-hub-ui-roadmap.md`.
 Histórico: até 22/11/2026 a transcrição ficava bloqueada (`TRANSCRIPTION_ENABLED=false`); pesquisa em `docs/research/2026-10-21-fo-asr-benchmark.md`.
 
 ## Verificação
