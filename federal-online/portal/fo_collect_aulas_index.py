@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from fo_media_identity import canonical_media_url
 from fo_session_security import protect_storage_state, save_storage_state
 from fo_contracts import validate_aulas_index_file
 from fo_sync_materials import (
@@ -461,14 +462,15 @@ def detach_network_listeners(page: Any, listeners: list[tuple[str, Any]]) -> Non
             pass
 
 
-def extract_video_stream_url(
-    page: Any,
-    logger: Logger,
-    *,
-    network_urls: list[str] | None = None,
-    source_ref: str = "",
-    title: str = "",
-) -> str | None:
+STREAM_SWITCH_TIMEOUT_S = 8.0
+
+
+def stale_stream_keys(urls: list[str]) -> set[str]:
+    # Signatures/auth prefixes rotate; compare the stable asset locator.
+    return {canonical_media_url(normalize_hls_candidate(url)) for url in urls if url}
+
+
+def frame_hls_urls(page: Any, logger: Logger, source_ref: str = "", title: str = "") -> list[str]:
     html_urls: list[str] = []
     try:
         frames = list(page.frames)
@@ -483,18 +485,48 @@ def extract_video_stream_url(
             "[video_stream] falha ao inspecionar frames "
             f"source_ref={source_ref or '-'} titulo={title or '-'} detalhe={summarize_exception(exc)}"
         )
+    return html_urls
 
-    selected = choose_video_stream_url(html_urls)
-    if selected:
-        logger.log(f"[video_stream] encontrado via frame source_ref={source_ref} titulo={title or '-'}")
-        return selected
 
-    selected = choose_video_stream_url(network_urls or [])
-    if selected:
-        logger.log(f"[video_stream] encontrado via network source_ref={source_ref} titulo={title or '-'}")
-        return selected
+def extract_video_stream_url(
+    page: Any,
+    logger: Logger,
+    *,
+    network_urls: list[str] | None = None,
+    source_ref: str = "",
+    title: str = "",
+    stale_keys: set[str] | None = None,
+    timeout_s: float | None = None,
+) -> str | None:
+    """Pick this lesson's HLS stream, never one still left by the previous player.
 
-    logger.log(f"[video_stream] nao encontrado source_ref={source_ref} titulo={title or '-'}")
+    stale_keys holds streams visible before the click. A player that has not
+    switched yet would otherwise hand the previous lesson's stream to this one.
+    """
+    stale_keys = stale_keys or set()
+    fresh = lambda urls: [u for u in urls if canonical_media_url(normalize_hls_candidate(u)) not in stale_keys]
+    deadline = time.time() + (STREAM_SWITCH_TIMEOUT_S if timeout_s is None else timeout_s)
+    saw_stale = False
+    while True:
+        html_urls = frame_hls_urls(page, logger, source_ref, title)
+        selected = choose_video_stream_url(fresh(html_urls))
+        if selected:
+            logger.log(f"[video_stream] encontrado via frame source_ref={source_ref} titulo={title or '-'}")
+            return selected
+
+        selected = choose_video_stream_url(fresh(network_urls or []))
+        if selected:
+            logger.log(f"[video_stream] encontrado via network source_ref={source_ref} titulo={title or '-'}")
+            return selected
+        saw_stale = saw_stale or bool(html_urls or network_urls)
+        if not stale_keys or not saw_stale or time.time() >= deadline:
+            break
+        page.wait_for_timeout(500)
+
+    if saw_stale and stale_keys:
+        logger.log(f"[video_stream] somente stream da aula anterior source_ref={source_ref} titulo={title or '-'}")
+    else:
+        logger.log(f"[video_stream] nao encontrado source_ref={source_ref} titulo={title or '-'}")
     return None
 
 
@@ -1264,6 +1296,7 @@ def collect_direct_videos(
             continue
 
         previous_state = read_current_video(page)
+        stale_keys = stale_stream_keys(frame_hls_urls(page, logger, subject_group, title_hint))
         item.scroll_into_view_if_needed()
         network_urls, network_listeners = collect_m3u8_urls_from_network(page)
         try:
@@ -1275,12 +1308,15 @@ def collect_direct_videos(
                 expected_title=title_hint or None,
             )
             page.wait_for_timeout(500)
+            same_media = bool(normalize_space(current.get("idVideo"))
+                              and normalize_space(current.get("idVideo")) == normalize_space(previous_state.get("idVideo")))
             video_stream_url = extract_video_stream_url(
                 page,
                 logger,
                 network_urls=network_urls,
                 source_ref=subject_group,
                 title=title_hint,
+                stale_keys=set() if same_media else stale_keys,
             )
             entry = build_entry(
                 subject_group=subject_group,
