@@ -24,6 +24,10 @@ Detalhes e evidências: `federal-online/transcription/ACTIVATION.md`, seção Sp
 - [x] Limpeza auditada de `tmp/` e units transitórias failed do Study Hub.
 - [x] Testes: suíte integrada (FO + Study Hub + MCP) 678 aprovados, observer 26, frontend 24; expectativa obsoleta de `test_units.py` corrigida. A falha restante do Anki vem de alterações locais não commitadas (HEAD: 183 aprovados).
 
+- [x] Auditoria externa pós-deploy (05/12/2026 00:05 UTC / 04/12 BRT): `anki_health` ok, `fo_get_sync_status` coerente com a API FO da VPS (3.325 aulas presentes, 142 transcrições atuais, 2.690 queued, 1 leased a 60,3%, zero stale leases), `fo_get_transcript` retornou 546 segmentos com QA aprovado e timestamps numéricos, `fo_search_transcripts` retornou 2 resultados. Readiness do túnel 200; worker ativo, um `whisper-cli`, zero reinícios automáticos; 144 GiB livres. As 29 reviews globais são históricas conforme a auditoria da sessão. HTTP 401 anônimo do hub; validação visual autenticada foi relatada pelo Hermes, não repetida nesta auditoria. Nenhum card alterado.
+
+**Decisão de aceite:** Sprints 1.1 + 2 aprovados para avançar ao Sprint 3, sem considerar homologação global do catálogo concluída. A guarda de duração é um filtro de incompatibilidade, não prova positiva de identidade; confirmar também a associação aula/original. A ETA de ~150 dias é estimativa, não prazo; com 25.865 s/24 h observados na sessão, a fila de 4.520.726 s corresponderia a ~175 dias se a taxa permanecesse constante. Priorizar benchmark de throughput e estabilidade antes de merge; não trocar o modelo sem decisão explícita.
+
 ### Sprint 3 — preparado, não iniciado
 
 - [ ] Round Robin: só 3 inferências reais desde a restauração (Matemática → Métodos de Estudo → Literatura retomada, próxima Português); confirmar a distribuição em ≥ 1 ciclo completo pelo painel por disciplina.
