@@ -5,6 +5,8 @@ Atualização: 05/12/2026 UTC. Documento ativo. As seções "Sprint 1", "Sprint 
 
 Somente: (1) coleta e atualização automáticas do Federal Online; (2) transcrição contínua com Whisper large-v3, Round Robin compensatório por percentual de conclusão entre disciplinas e ordem pedagógica; (3) publicação automática das transcrições aprovadas para o Plugin Anki GPT vNext; (4) hub informativo em `https://study.gatssby.com.br`. Não é um LMS; sem novos modelos, filas ou bancos.
 
+**Política permanente (decisão do proprietário, 05/12/2026; vale até autorização explícita em contrário):** Inglês, Espanhol, Métodos de Estudo, Simulados e Ciências Básicas não são transcritas. Fonte de verdade: `transcription_discipline_exclusions`. Ficam fora do scheduler (prioridade, starvation, progresso, ETA), do painel, da API FO, da busca, da biblioteca e do Plugin Anki GPT vNext. Aulas, vídeos, PDFs, catálogo e originais no OneDrive são preservados. Detalhes: `federal-online/transcription/ACTIVATION.md`, seção "Exclusão permanente de disciplinas".
+
 ## Sprint 1 — recuperação operacional (04/12/2026)
 
 Detalhes, causas e rollback: `federal-online/transcription/ACTIVATION.md` (seção Sprint 1). Commits: `7d276c4` (catálogo: stream da aula anterior), `f34adf5` (Round Robin persistente + fonte de outra aula inelegível), `14ef623` (vídeo: revisão já enviada não é baixada de novo), `ff69d76` (QA: marcador musical `♫` não bloqueia a aula).
@@ -43,7 +45,9 @@ Detalhes, fórmula e rollback: `federal-online/transcription/ACTIVATION.md`, se�
 
 **Auditoria externa — 05/12/2026, 03:22 UTC:** implementação aprovada. SHA-256 do scheduler e do observer na VPS idênticos ao HEAD `e84d349`; um worker, zero reinícios automáticos e leases obsoletos, readiness do túnel 200. Consulta externa `fo_get_sync_status`: 145 publicadas, 2.688 queued, 1 leased; Ciências Básicas em processamento, próxima Redação por menor progresso. Os 683 testes são resultados relatados pelo Hermes, não reexecutados nesta auditoria. O parâmetro P=3 limita oportunidades de espera sob elegibilidade, não garante aprovação nem prazo em horas. Os 40% de review são um cenário histórico conservador, não uma estimativa da taxa atual.
 
-### Sprint 3B + parte técnica do 3C — desempenho, qualidade e resiliência (próxima sessão)
+### Sprint 3B + parte técnica do 3C — desempenho, qualidade e resiliência (em andamento, 05/12/2026)
+
+- [x] Alteração de escopo autorizada (05/12, 05:32 UTC): Métodos de Estudo, Simulados e Ciências Básicas excluídas de forma permanente, somando-se a Inglês/Espanhol. Limpeza seletiva com backup protegido e transação única: 120 jobs, 1 transcript, 254 segmentos e 1 checkpoint removidos; catálogo, fontes, materiais e originais preservados. API FO, MCP, busca, biblioteca e painel verificados sem as disciplinas; indexação real posterior não reenfileirou jobs; no restart real do worker (05:52 UTC) o primeiro lease foi Redação, como previsto. Commits `e9c2306` (ferramenta e testes), `417373b` e `1ee1818` (painel lê as exclusões da telemetria; aprovações das units de requalificação contadas no throughput). Algoritmo compensatório inalterado.
 
 - [ ] Medir baseline atual de throughput ponta a ponta, RTF, CPU, memória, I/O, download, preparação, inferência e QA; identificar gargalo e recalcular ETA com amostras comparáveis.
 - [ ] Benchmark controlado do mesmo Whisper large-v3 FP16 na VPS: threads e parâmetros suportados, configuração/build ARM64 e otimizações de I/O comprovadamente úteis. Comparar mesma amostra, parâmetros de qualidade e carga; não disputar CPU com produção. Só implantar ganho material e reproduzível sem regressão de qualidade ou de outros serviços; manter um worker. Sem troca de modelo, quantização ou novo ASR nesta missão.
