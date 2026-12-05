@@ -66,15 +66,23 @@ describe('Dashboard read-only', () => {
   });
   it('shows inferred audio, approvals, recovery and ETA from the observed throughput', async () => {
     const throughput = { inferred_24h_s: 25856, inferred_7d_s: 210112, approved_24h: 8, approved_7d: 74, recovered_24h: 2, recovered_7d: 2, review_24h: 0, review_7d: 55, comparable_samples: 126, window_s: 604800, median_wall_per_audio: 2.759, audio_per_day_s: 30016, eta_seconds: 12342728 };
-    render(<App load={async () => ({ ...snapshot, throughput, pace: { remaining_active_audio_s: 4287959, ignored_jobs: 178 }, downloads: { verified: 2997, error: 5, unavailable: 3, other: 0, verified_bytes: 439403911772 }, reviews: [{ discipline: 'Química', severity: 'grave', reasons: { bad_timestamp: 2 }, intervals: [[2091, 2121]], state: 'review' }] })} />);
+    render(<App load={async () => ({ ...snapshot, throughput, pace: { remaining_active_audio_s: 4287959, ignored_jobs: 178, excluded_disciplines: ['Ciências Básicas', 'Espanhol', 'Inglês', 'Métodos de Estudo', 'Simulados'] }, downloads: { verified: 2997, error: 5, unavailable: 3, other: 0, verified_bytes: 439403911772 }, reviews: [{ discipline: 'Química', severity: 'grave', reasons: { bad_timestamp: 2 }, intervals: [[2091, 2121]], state: 'review' }] })} />);
     await screen.findByText('7,2 h de áudio inferido em 24 h');
+    expect(screen.getByText(/Fora da transcrição por decisão do proprietário: Ciências Básicas, Espanhol, Inglês, Métodos de Estudo, Simulados \(178 jobs preservados\)\./)).toBeTruthy();
+    expect(screen.queryByText(/Inglês\/Espanhol fora da previsão/)).toBeNull();
     expect(screen.getByText('58,4 h em 7 dias')).toBeTruthy();
     expect(screen.getByText('8 aprovadas em 24 h (2 sem nova inferência)')).toBeTruthy();
+    expect(screen.getByText('74 aprovadas em 7 dias (2 sem nova inferência) · 55 para revisão')).toBeTruthy();
     expect(screen.getByText(/8,3 h de áudio\/dia · 2,8× a duração por aula/)).toBeTruthy();
     expect(screen.getByText('ETA da fila: ~143 dias')).toBeTruthy();
     expect(screen.getByText('2.997 verificados')).toBeTruthy();
     expect(screen.getByText(/Química · grave · bad_timestamp ×2/)).toBeTruthy();
     expect(screen.getByText(/34:51–35:21/)).toBeTruthy();
+  });
+  it('splits approvals without inference into SHA-256 republication and checkpoint recovery', async () => {
+    const throughput = { approved_24h: 74, recovered_24h: 64, republished_24h: 6, review_24h: 3 };
+    render(<App load={async () => ({ ...snapshot, throughput })} />);
+    await screen.findByText('74 aprovadas em 24 h (sem nova inferência: 6 por SHA-256, 58 por checkpoints) · 3 para revisão');
   });
   it('renders OneDrive epoch-second observation as a real date, not 1970', async () => {
     render(<App load={async () => ({ ...snapshot, onedrive: { state: 'active', last_observed_at: 1794082879, pdf_sync: 'verified', transcript_sync: 'verified' } })} />);

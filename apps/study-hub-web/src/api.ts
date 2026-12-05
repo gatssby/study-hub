@@ -9,7 +9,7 @@ export interface Snapshot {
   storage: { free_bytes: Count; total_bytes: Count; study_hub_bytes?: Count; temp_bytes?: Count; whisper_reserve_bytes?: Count; growth_bytes_per_day?: Count; warning?: string | null };
   onedrive: { state: string; last_observed_at: number | null; pdf_sync?: string; transcript_sync?: string };
   transfer: { state: string };
-  pace?: Partial<Record<'comparable_samples' | 'median_processing_per_audio' | 'remaining_active_audio_s' | 'unknown_duration_jobs' | 'ignored_jobs' | 'eta_seconds' | 'eta_low_seconds' | 'eta_high_seconds' | 'completed_24h' | 'audio_24h_s', Count>>;
+  pace?: Partial<Record<'comparable_samples' | 'median_processing_per_audio' | 'remaining_active_audio_s' | 'unknown_duration_jobs' | 'ignored_jobs' | 'eta_seconds' | 'eta_low_seconds' | 'eta_high_seconds' | 'completed_24h' | 'audio_24h_s', Count>> & { excluded_disciplines?: string[] };
   downloads?: { verified: Count; error: Count; unavailable: Count; other: Count; verified_bytes: Count };
   reviews?: { discipline: string; severity: string; reasons: Record<string, number>; intervals: number[][]; state: string }[];
   review_counts?: { total: Count; grave: Count; leve: Count; desconhecida: Count };
@@ -17,7 +17,7 @@ export interface Snapshot {
   catalog?: { lessons: Count };
   disciplines?: { discipline: string; total: Count; done: Count; review: Count; pending: Count; ready: Count; unavailable?: Count; last_done_at: Count; last_title: string | null }[];
   processing?: { title: string | null; discipline: string | null; progress: Count; checkpoints_done: Count; checkpoints_total: Count; next_discipline: string | null; next_priority?: 'resume' | 'reuse' | 'starvation' | 'lowest_progress' | null } | null;
-  throughput?: Partial<Record<'inferred_24h_s' | 'inferred_7d_s' | 'approved_24h' | 'approved_7d' | 'recovered_24h' | 'recovered_7d' | 'review_24h' | 'review_7d' | 'comparable_samples' | 'window_s' | 'median_wall_per_audio' | 'audio_per_day_s' | 'eta_seconds', Count>> | null;
+  throughput?: Partial<Record<'inferred_24h_s' | 'inferred_7d_s' | 'approved_24h' | 'approved_7d' | 'recovered_24h' | 'recovered_7d' | 'republished_24h' | 'republished_7d' | 'review_24h' | 'review_7d' | 'comparable_samples' | 'window_s' | 'median_wall_per_audio' | 'audio_per_day_s' | 'eta_seconds', Count>> | null;
   integrations?: Record<string, 'ok' | 'warn' | 'fail' | 'unknown'>;
   health?: { observed_at: number | null; alerts: string[] | null; breaker_open?: boolean | null; leased?: Count; phase_age_s?: Count; last_finished_age_s?: Count; eligible_queued?: Count; materials_fail_streak?: Count; onedrive_age_s?: Count; active_deferrals?: Count; persistent_deferrals?: Count };
 }

@@ -169,6 +169,12 @@ def short_text(value, limit=40):
     return value[:limit] if isinstance(value, str) and value.isprintable() else None
 
 
+def excluded_projection(transcription):
+    '''Owner-excluded discipline names, printable and bounded (no other data).'''
+    names = transcription.get('excluded_disciplines')
+    return [n for n in map(short_text, names[:12] if isinstance(names, list) else []) if n]
+
+
 def review_projection(item):
     item = mapping(item)
     reasons = {}
@@ -208,7 +214,8 @@ def health_projection(raw):
 
 
 THROUGHPUT_KEYS = ('inferred_24h_s', 'inferred_7d_s', 'approved_24h', 'approved_7d', 'recovered_24h',
-                   'recovered_7d', 'review_24h', 'review_7d', 'comparable_samples', 'window_s',
+                   'recovered_7d', 'republished_24h', 'republished_7d', 'review_24h', 'review_7d',
+                   'comparable_samples', 'window_s',
                    'median_wall_per_audio', 'audio_per_day_s', 'eta_seconds')
 INTEGRATIONS = ('catalog', 'downloads', 'onedrive', 'whisper', 'api_fo', 'mcp_anki', 'tunnel', 'disk')
 INTEGRATION_STATES = frozenset(('ok', 'warn', 'fail', 'unknown'))
@@ -273,7 +280,8 @@ def project(raw):
                      'last_observed_at': finite(mapping(pipeline.get('onedrive')).get('updated_at')),
                      'pdf_sync': receipt.get('pdf_sync') if receipt.get('pdf_sync') in SYNC else 'unknown',
                      **{key: count(receipt.get(key)) for key in ('remote_videos', 'remote_video_bytes')}},
-        'pace': {key: finite(mapping(pipeline.get('transcription')).get(key)) for key in PACE_KEYS},
+        'pace': {**{key: finite(mapping(pipeline.get('transcription')).get(key)) for key in PACE_KEYS},
+                 'excluded_disciplines': excluded_projection(mapping(pipeline.get('transcription')))},
         'downloads': {key: count(mapping(pipeline.get('videos')).get(key)) for key in DOWNLOAD_KEYS},
         'reviews': [review_projection(item) for item in
                     (pipeline.get('reviews') if isinstance(pipeline.get('reviews'), list) else [])[:20]],

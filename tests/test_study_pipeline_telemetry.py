@@ -186,6 +186,7 @@ def test_throughput_separates_inference_approval_and_recovery():
     records += [(now - 8 * 86400, receipt())]                                 # outside the 7-day window
     out = module.throughput(records, 36000, now)
     assert out['approved_24h'] == 8 and out['recovered_24h'] == 2
+    assert out['republished_24h'] == 1 and out['republished_7d'] == 1  # SHA-256 reuse, apart from checkpoints
     assert out['review_7d'] == 1 and out['approved_7d'] == 8
     assert out['inferred_24h_s'] == 5 * 1800 + 900
     assert out['inferred_7d_s'] == 6 * 1800 + 900
@@ -210,7 +211,11 @@ def test_journal_records_parse_only_worker_job_receipts():
         '1796418533.000000 vps python[1]: whisper_init: loading model',
         '1796418534.000000 vps python[1]: {"state": "idle"}',
         '1796418535.000000 vps python[1]: {broken "audio_s"'])
-    run = lambda *a, **k: type('R', (), {'returncode': 0, 'stdout': stdout})()
+    calls = []
+    run = lambda cmd, **k: calls.append(cmd) or type('R', (), {'returncode': 0, 'stdout': stdout})()
     assert module.journal_records(1796418600, runner=run) == [(1796418532.53795, {'lesson_id': 'fo_a', 'state': 'done', 'audio_s': 10.0})]
+    # Controlled requalifications run in transient units; their approvals are real.
+    units = [calls[0][i + 1] for i, arg in enumerate(calls[0]) if arg == '-u']
+    assert units == ['study-hub-fo-transcription.service', 'study-hub-fo-requalify*.service']
     failed = lambda *a, **k: type('R', (), {'returncode': 1, 'stdout': ''})()
     assert module.journal_records(1, runner=failed) is None

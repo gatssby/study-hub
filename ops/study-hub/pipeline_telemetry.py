@@ -170,6 +170,8 @@ def _queue(db: Path, excluded):
 
 
 WORKER_UNIT = 'study-hub-fo-transcription.service'
+# Controlled requalifications (ACTIVATION.md) run the same worker code in transient units.
+REQUALIFY_UNITS = 'study-hub-fo-requalify*.service'
 WEEK_S = 7 * 86400
 CHUNK_S, OVERLAP_S = 600, 2  # fo_hub.worker CHUNK_SECONDS / OVERLAP_SECONDS
 _RECEIPT = re.compile(r'^(\d+(?:\.\d+)?) [^{]*?(\{.*\})\s*$')
@@ -181,7 +183,7 @@ def journal_records(now, runner=subprocess.run):
     Returns None when the journal is unreadable, so callers report unknown.
     """
     try:
-        result = runner(['journalctl', '-u', WORKER_UNIT, '--since', f'@{int(now - WEEK_S)}',
+        result = runner(['journalctl', '-u', WORKER_UNIT, '-u', REQUALIFY_UNITS, '--since', f'@{int(now - WEEK_S)}',
                          '-o', 'short-unix', '--no-pager', '-q'],
                         capture_output=True, text=True, timeout=3, check=False)
     except (OSError, subprocess.SubprocessError):
@@ -217,7 +219,8 @@ def throughput(records, remaining_audio_s, now):
     if records is None:
         return None
     out = {key: 0 for key in ('inferred_24h_s', 'inferred_7d_s', 'approved_24h', 'approved_7d',
-                              'recovered_24h', 'recovered_7d', 'review_24h', 'review_7d')}
+                              'recovered_24h', 'recovered_7d', 'republished_24h', 'republished_7d',
+                              'review_24h', 'review_7d')}
     ratios, first = [], None
     for stamp, rec in records:
         age = now - stamp
@@ -236,6 +239,7 @@ def throughput(records, remaining_audio_s, now):
             if state == 'done':
                 out[f'approved_{w}'] += 1
                 out[f'recovered_{w}'] += decoded == 0
+                out[f'republished_{w}'] += 'reused_version' in rec
             elif state == 'review':
                 out[f'review_{w}'] += 1
         if decoded == total and reused == 0 and audio >= MIN_DURATION_S and wall > 0:

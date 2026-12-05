@@ -260,7 +260,8 @@ class ProductionTests(unittest.TestCase):
         pipeline = {'observed_at': 1, 'transcription': {'comparable_samples': 15, 'median_processing_per_audio': 2.6,
                     'remaining_active_audio_s': 100, 'unknown_duration_jobs': 4, 'ignored_jobs': 178,
                     'eta_seconds': 260, 'eta_low_seconds': 250, 'eta_high_seconds': 270, 'completed_24h': 8,
-                    'audio_24h_s': 12801, 'lesson_id': 'fo_secret'},
+                    'audio_24h_s': 12801, 'lesson_id': 'fo_secret',
+                    'excluded_disciplines': ['Ciências Básicas', 'Inglês', 7, 'a\nb', 'x' * 60]},
                     'videos': {'verified': 2997, 'error': 5, 'unavailable': 3, 'other': 0, 'verified_bytes': 9, 'path': 'x'},
                     'onedrive': {'pdf_sync': 'verified', 'transcript_sync': 'failed', 'updated_at': 99.5,
                                  'transcript_files': 12, 'remote_videos': 2253, 'remote_video_bytes': 7, 'inventory_sha256': 'h'},
@@ -273,6 +274,9 @@ class ProductionTests(unittest.TestCase):
             self.assertNotIn(leaked, text)
         self.assertEqual(projected['pace']['eta_seconds'], 260)
         self.assertEqual(projected['pace']['ignored_jobs'], 178)
+        # Owner exclusions are shown from data: printable names only, bounded.
+        self.assertEqual(projected['pace']['excluded_disciplines'], ['Ciências Básicas', 'Inglês', 'x' * 40])
+        self.assertEqual(observer.project({})['pace']['excluded_disciplines'], [])
         self.assertEqual(projected['downloads']['verified'], 2997)
         self.assertEqual(projected['onedrive']['pdf_sync'], 'verified')
         self.assertEqual(projected['onedrive']['remote_videos'], 2253)
@@ -303,7 +307,8 @@ class ProductionTests(unittest.TestCase):
                               'checkpoints_done': 2, 'checkpoints_total': 4, 'next_discipline': 'Português',
                               'remote_path': 'onedrive:private'},
                'integrations': {'tunnel': 'ok', 'mcp_anki': 'warn', 'disk': 'bogus', 'token': 'x'},
-               'pipeline': {'throughput': {'inferred_24h_s': 25856, 'eta_seconds': 12342728, 'lesson_id': 'fo_x'}}}
+               'pipeline': {'throughput': {'inferred_24h_s': 25856, 'eta_seconds': 12342728, 'republished_7d': 6,
+                                           'lesson_id': 'fo_x'}}}
         projected = observer.project(raw)
         text = json.dumps(projected)
         for leaked in ('fo_secret', 'remote_path', 'onedrive:private', 'token', 'fo_x'):
@@ -314,6 +319,7 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(projected['integrations']['api_fo'], 'unknown')
         self.assertEqual(projected['throughput']['eta_seconds'], 12342728)
         self.assertIsNone(projected['throughput']['approved_7d'])
+        self.assertEqual(projected['throughput']['republished_7d'], 6)
         with patch('production.fetch_local', return_value=projected):
             again = production.ProjectedCache().get()
         for key in ('catalog', 'disciplines', 'processing', 'throughput', 'integrations'):
