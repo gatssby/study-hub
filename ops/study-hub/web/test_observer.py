@@ -66,6 +66,16 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(projected['video']['indexed_objects'], 4)
         self.assertEqual(projected['storage']['free_bytes'], 0)
 
+    def test_scheduler_fields_are_allowlisted(self):
+        raw = {'disciplines': [{'discipline': 'Química', 'total': 2, 'unavailable': 1, 'leased': 1, 'secret': 'x'}],
+               'processing': {'next_discipline': 'Química', 'next_priority': 'starvation'}}
+        projected = observer.project(raw)
+        self.assertEqual(projected['disciplines'][0]['unavailable'], 1)
+        self.assertNotIn('secret', projected['disciplines'][0])
+        self.assertEqual(projected['processing']['next_priority'], 'starvation')
+        raw['processing']['next_priority'] = 'https://private.invalid'
+        self.assertIsNone(observer.project(raw)['processing']['next_priority'])
+
     def test_existing_fetch_is_bounded_and_fail_closed_http(self):
         from unittest.mock import patch
         import sys

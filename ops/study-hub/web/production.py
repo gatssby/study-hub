@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pipeline_telemetry  # noqa: E402  (pure reader; no FO producer imports)
 from storage_telemetry import storage_warning  # noqa: E402
 import library  # noqa: E402  (after the FO discipline mapper sets the import path)
+from fo_hub import transcription  # noqa: E402  (read-only scheduler preview; no writes)
 
 STATE = Path('/home/ubuntu/study-hub-state/federal-online')
 MAX_INPUT = 1024 * 1024
@@ -73,60 +74,43 @@ CHECKPOINTS = STATE / 'transcription-mvp/checkpoints'
 
 
 def discipline_progress(db, checkpoints=CHECKPOINTS):
-    """Current-version jobs per discipline plus the leased lesson; superseded,
-    stale and owner-excluded work never enters the active denominators."""
-    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    excluded = ({r[0] for r in db.execute('SELECT discipline FROM transcription_discipline_exclusions')}
-                if 'transcription_discipline_exclusions' in tables else set())
-    cursor = (db.execute('SELECT last_discipline FROM transcription_rr_cursor WHERE id=1').fetchone()
-              if 'transcription_rr_cursor' in tables else None)
-    rows = db.execute('''SELECT l.lesson_id, l.version, l.subject, l.front, l.module,
-            substr(l.title,1,1025), l.duration_s, j.state, unixepoch(j.updated_at), j.progress, j.last_error,
-            (s.available=1 AND s.revision=CAST(l.version AS TEXT) AND s.remote_path IS NOT NULL)
-        FROM transcription_jobs j JOIN lessons l ON l.lesson_id=j.lesson_id AND j.version=l.version
-        LEFT JOIN lesson_video_sources s ON s.lesson_id=l.lesson_id
-        WHERE l.present=1 AND j.state IN ('done','queued','leased','review')''').fetchall()
-    groups, processing, resume = {}, None, None
-    for lesson, version, subject, front, module, title, duration, state, updated, progress, error, source in rows:
-        name = library.discipline_for(subject, front, module)
-        if name in excluded:
+    """Per-discipline counts and the next pick come from the scheduler itself
+    (fo_hub.transcription.preview, read-only), so the panel cannot diverge from it.
+    Only the last approval and the running lesson's checkpoints are read here."""
+    if not {'transcription_job_bindings', 'transcription_source_deferrals'} <= transcription.table_names(db):
+        return [], None  # queue schema not installed yet: nothing to schedule
+    preview = transcription.preview(db)
+    groups = {name: {'discipline': name, **counts, 'last_done_at': None, 'last_title': None}
+              for name, counts in preview['disciplines'].items()}
+    processing = None
+    for lesson, version, subject, front, module, title, duration, state, updated, progress in db.execute('''
+            SELECT l.lesson_id, l.version, l.subject, l.front, l.module, substr(l.title,1,1025), l.duration_s,
+                   j.state, unixepoch(j.updated_at), j.progress
+            FROM transcription_jobs j JOIN lessons l ON l.lesson_id=j.lesson_id AND j.version=l.version
+            WHERE l.present=1 AND j.state IN ('done','leased')'''):
+        g = groups.get(library.discipline_for(subject, front, module))
+        if g is None:
             continue
-        g = groups.setdefault(name, {'discipline': name, 'total': 0, 'done': 0, 'review': 0, 'pending': 0,
-                                     'ready': 0, 'last_done_at': None, 'last_title': None})
-        g['total'] += 1
-        if state == 'done':
-            g['done'] += 1
-            if updated and (g['last_done_at'] is None or updated > g['last_done_at']):
-                g['last_done_at'] = updated
-                g['last_title'] = library._label(title, None, allow_slash=True)
-        elif state == 'review':
-            g['review'] += 1
-        else:
-            g['pending'] += 1
-            g['ready'] += bool(source) and state == 'queued'
-        if state == 'leased':
-            total = _chunk_total(duration)
+        if state == 'done' and updated and (g['last_done_at'] is None or updated > g['last_done_at']):
+            g['last_done_at'] = updated
+            g['last_title'] = library._label(title, None, allow_slash=True)
+        elif state == 'leased':
             try:
                 done = sum(1 for p in (checkpoints / _job_digest(lesson, version)).iterdir()
                            if re.fullmatch(r'\d+\.json', p.name))
             except OSError:
                 done = None
-            processing = {'title': library._label(title, 'Aula sem título', allow_slash=True), 'discipline': name,
-                          'progress': progress, 'checkpoints_done': done, 'checkpoints_total': total}
-        elif state == 'queued' and error == 'interrupted' and source:
-            resume = name
-    order = sorted(groups, key=_discipline_order)
-    ready = [n for n in order if groups[n]['ready']]
-    last = cursor[0] if cursor else None
-    after = [n for n in ready if last is None or _discipline_order(n) > _discipline_order(last)]
-    upcoming = resume or (after or ready or [None])[0]
-    if processing is not None or upcoming is not None:
-        processing = {**(processing or {}), 'next_discipline': upcoming}
-    return [groups[n] for n in order], processing
+            processing = {'title': library._label(title, 'Aula sem título', allow_slash=True),
+                          'discipline': g['discipline'], 'progress': progress,
+                          'checkpoints_done': done, 'checkpoints_total': _chunk_total(duration)}
+    upcoming = preview['next'] or {}
+    if processing is not None or upcoming:
+        processing = {**(processing or {}), 'next_discipline': upcoming.get('discipline'),
+                      'next_priority': upcoming.get('priority')}
+    return [groups[n] for n in sorted(groups, key=_discipline_order)], processing
 
 
 def _discipline_order(name):
-    # Same ordering as fo_hub.transcription's Round Robin cursor.
     return unicodedata.normalize('NFKD', name or '').encode('ascii', 'ignore').decode().casefold(), name or ''
 
 

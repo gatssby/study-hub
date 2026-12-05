@@ -94,45 +94,64 @@ class ProductionTests(unittest.TestCase):
             with self.assertRaises(sqlite3.Error):
                 production.read_database(Path(d) / 'missing.db')
 
-    def test_discipline_progress_excludes_history_and_predicts_round_robin(self):
+    def test_discipline_progress_uses_the_scheduler_preview(self):
+        from fo_hub import transcription as tr
+        from fo_hub.store import FOStore
+
+        def lesson(subject, title, n, duration=60):
+            return {'course_id': 'C', 'media_id': f'{subject}-{n}', 'subject': subject,
+                    'module': f'Aulas > {subject}', 'title': title, 'media_type': 'video', 'duration_s': duration}
+
         with tempfile.TemporaryDirectory() as d:
-            c = sqlite3.connect(':memory:')
-            c.executescript('CREATE TABLE lessons(lesson_id TEXT, version INT, present INT, subject TEXT,'
-                            ' front TEXT, module TEXT, title TEXT, duration_s REAL);'
-                            'CREATE TABLE transcription_jobs(lesson_id TEXT,version INT,state TEXT,progress REAL,'
-                            ' updated_at TEXT, last_error TEXT);'
-                            'CREATE TABLE lesson_video_sources(lesson_id TEXT,available INT,revision TEXT,remote_path TEXT);'
-                            'CREATE TABLE transcription_discipline_exclusions(discipline TEXT);'
-                            'CREATE TABLE transcription_rr_cursor(id INT, last_discipline TEXT);')
-            lessons = [('b1', 'Biologia', 'Citologia', 1200), ('b2', 'Biologia', 'Genética', 1250),
-                       ('f1', 'Física', 'Cinemática', 1800), ('h1', 'História', 'Brasil Colônia', 900),
-                       ('i1', 'Inglês', 'Reading', 600), ('q1', 'Química', 'Estequiometria', 900),
-                       ('old', 'Química', 'Versão antiga', 900)]
-            c.executemany('INSERT INTO lessons VALUES(?,1,1,?,NULL,NULL,?,?)', lessons)
-            c.execute("UPDATE lessons SET version=2 WHERE lesson_id='old'")
-            c.executemany('INSERT INTO transcription_jobs VALUES(?,1,?,?,?,NULL)', [
-                ('b1', 'done', 1, '2026-12-04T20:00:00Z'), ('b2', 'queued', 0, None),
-                ('f1', 'leased', .5, None), ('h1', 'queued', 0, None), ('i1', 'queued', 0, None),
-                ('q1', 'review', 1, None), ('old', 'done', 1, '2026-12-04T21:00:00Z')])
-            c.executemany('INSERT INTO lesson_video_sources VALUES(?,1,?,?)',
-                          [(x, '1', 'private') for x in ('b2', 'f1', 'h1', 'i1')])
-            c.execute("INSERT INTO transcription_discipline_exclusions VALUES('Inglês')")
-            c.execute("INSERT INTO transcription_rr_cursor VALUES(1,'Física')")
-            digest = production._job_digest('f1', 1)
+            rows = [lesson('Biologia', 'Citologia', 1), lesson('Biologia', 'Genética', 2),
+                    lesson('Física', 'Cinemática', 1, 1800), lesson('História', 'Brasil Colônia', 1),
+                    lesson('História', 'Brasil Império', 2), lesson('Inglês', 'Reading', 1),
+                    lesson('Química', 'Estequiometria', 1), lesson('Química', 'Soluções', 2)]
+            store = FOStore(Path(d) / 'hub.sqlite3')
+            store.sync_lessons(rows)
+            c = store.conn
+            c.execute('CREATE TABLE lesson_video_sources(lesson_id TEXT PRIMARY KEY, revision TEXT, '
+                      'remote_path TEXT, size INTEGER, available INTEGER)')
+            c.execute('CREATE TABLE transcription_discipline_exclusions(discipline TEXT PRIMARY KEY)')
+            ids = {}
+            with c:
+                c.execute("INSERT INTO transcription_discipline_exclusions VALUES('Inglês')")
+                for i, (lid, title, ver) in enumerate(c.execute('SELECT lesson_id,title,version FROM lessons').fetchall()):
+                    ids[title] = lid
+                    c.execute('INSERT INTO lesson_video_sources VALUES(?,?,?,?,1)',
+                              (lid, str(ver), f'onedrive:Federal Online/{i}.mp4', 100))
+            q = tr.TranscriptionQueue(store)
+            q.reconcile()
+            with c:
+                c.execute("UPDATE transcription_jobs SET state='done',updated_at='2026-12-04T20:00:00Z' "
+                          "WHERE lesson_id IN (?,?)", (ids['Citologia'], ids['Brasil Colônia']))
+                c.execute("UPDATE transcription_jobs SET state='review' WHERE lesson_id=?", (ids['Estequiometria'],))
+                c.execute('UPDATE lesson_video_sources SET available=0 WHERE lesson_id=?', (ids['Soluções'],))
+            job = q.lease('w')
+            self.assertEqual(job['discipline'], 'Física')  # 0/1, idle longest by name order
+            digest = production._job_digest(job['lesson_id'], job['version'])
             (Path(d) / digest).mkdir()
             for name in ('0.json', '1.json', 'raw.tmp'):
                 (Path(d) / digest / name).write_text('{}')
-            rows, current = production.discipline_progress(c, Path(d))
-            self.assertEqual([r['discipline'] for r in rows], ['Biologia', 'Física', 'História', 'Química'])
-            bio = rows[0]
-            self.assertEqual((bio['total'], bio['done'], bio['pending'], bio['ready']), (2, 1, 1, 1))
-            self.assertEqual(bio['last_title'], 'Citologia')
-            self.assertEqual(rows[3]['total'], 1)  # superseded version is not in the denominator
-            self.assertEqual(current, {'title': 'Cinemática', 'discipline': 'Física', 'progress': .5,
+            result, current = production.discipline_progress(c, Path(d))
+            by = {r['discipline']: r for r in result}
+            self.assertEqual(list(by), ['Biologia', 'Física', 'História', 'Química'])  # Inglês excluded
+            self.assertEqual({k: by['Biologia'][k] for k in ('total', 'done', 'pending', 'ready', 'unavailable')},
+                             {'total': 2, 'done': 1, 'pending': 1, 'ready': 1, 'unavailable': 0})
+            self.assertEqual(by['Biologia']['last_title'], 'Citologia')
+            # Review is not an approval; a missing original stays in the denominator.
+            self.assertEqual({k: by['Química'][k] for k in ('total', 'done', 'review', 'unavailable', 'ready')},
+                             {'total': 2, 'done': 0, 'review': 1, 'unavailable': 1, 'ready': 0})
+            self.assertEqual(current, {'title': 'Cinemática', 'discipline': 'Física', 'progress': 0,
                                        'checkpoints_done': 2, 'checkpoints_total': 4,
-                                       'next_discipline': 'História'})
-            c.execute("UPDATE transcription_jobs SET last_error='interrupted' WHERE lesson_id='b2'")
-            self.assertEqual(production.discipline_progress(c, Path(d))[1]['next_discipline'], 'Biologia')
+                                       'next_discipline': 'Biologia', 'next_priority': 'lowest_progress'})
+            # Whatever the panel predicts is what the scheduler leases next.
+            nxt = q.lease('w2')
+            self.assertEqual((nxt['discipline'], nxt['priority']), ('Biologia', 'lowest_progress'))
+            with c:
+                c.execute("UPDATE transcription_jobs SET state='queued',lease_owner=NULL,last_error='interrupted' "
+                          "WHERE lesson_id=?", (job['lesson_id'],))
+            self.assertEqual(production.discipline_progress(c, Path(d))[1]['next_priority'], 'resume')
 
     def test_integration_health_needs_functional_tunnel_signals(self):
         active = {'ActiveState': 'active', 'Result': 'success'}

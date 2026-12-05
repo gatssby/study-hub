@@ -15,8 +15,8 @@ export interface Snapshot {
   review_counts?: { total: Count; grave: Count; leve: Count; desconhecida: Count };
   reassessment?: { validated: Count; review: Count; error: Count } | null;
   catalog?: { lessons: Count };
-  disciplines?: { discipline: string; total: Count; done: Count; review: Count; pending: Count; ready: Count; last_done_at: Count; last_title: string | null }[];
-  processing?: { title: string | null; discipline: string | null; progress: Count; checkpoints_done: Count; checkpoints_total: Count; next_discipline: string | null } | null;
+  disciplines?: { discipline: string; total: Count; done: Count; review: Count; pending: Count; ready: Count; unavailable?: Count; last_done_at: Count; last_title: string | null }[];
+  processing?: { title: string | null; discipline: string | null; progress: Count; checkpoints_done: Count; checkpoints_total: Count; next_discipline: string | null; next_priority?: 'resume' | 'reuse' | 'starvation' | 'lowest_progress' | null } | null;
   throughput?: Partial<Record<'inferred_24h_s' | 'inferred_7d_s' | 'approved_24h' | 'approved_7d' | 'recovered_24h' | 'recovered_7d' | 'review_24h' | 'review_7d' | 'comparable_samples' | 'window_s' | 'median_wall_per_audio' | 'audio_per_day_s' | 'eta_seconds', Count>> | null;
   integrations?: Record<string, 'ok' | 'warn' | 'fail' | 'unknown'>;
   health?: { observed_at: number | null; alerts: string[] | null; breaker_open?: boolean | null; leased?: Count; phase_age_s?: Count; last_finished_age_s?: Count; eligible_queued?: Count; materials_fail_streak?: Count; onedrive_age_s?: Count; active_deferrals?: Count; persistent_deferrals?: Count };

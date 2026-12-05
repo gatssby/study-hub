@@ -32,6 +32,7 @@ const integrationLabels: Record<string, string> = { catalog: 'Catálogo', downlo
 const integrationStates: Record<string, string> = { ok: 'ok', warn: 'atenção', fail: 'falha', unknown: 'indisponível' };
 const hours = (s: Count | undefined) => typeof s === 'number' && Number.isFinite(s) && s >= 0 ? `${(s / 3600).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} h` : 'Indisponível';
 const LAGGING_S = 48 * 3600;
+const nextReason: Record<string, string> = { resume: 'retomada', reuse: 'reuso aprovado', starvation: 'limite de espera' };
 const since = (s: Count | undefined, nowMs: number) => {
   if (typeof s !== 'number' || !Number.isFinite(s) || s < 0) return null;
   const diff = Math.max(0, nowMs / 1000 - s);
@@ -96,7 +97,7 @@ function Dashboard({ load = loadSnapshot, now = Date.now }: { load?: () => Promi
       <Summary label="Revisão" value={format(t?.review)} note="Aguardando validação" icon={<GraduationCap className="orange" />} />
     </section>
     {data?.integrations ? <section className="service-list" aria-label="Saúde operacional">{Object.entries(integrationLabels).map(([key, label]) => { const value = data.integrations?.[key] ?? 'unknown'; return <span className={`badge health-${value}`} key={key}><span className="dot" aria-hidden="true" />{label}: {integrationStates[value]}</span>; })}</section> : null}
-    {job ? <section className="card library-card" aria-labelledby="current-title"><div className="section-heading"><h2 id="current-title" className="card-title">Processando agora</h2>{job.next_discipline ? <span className="badge">Próxima disciplina prevista: {job.next_discipline}</span> : null}</div>
+    {job ? <section className="card library-card" aria-labelledby="current-title"><div className="section-heading"><h2 id="current-title" className="card-title">Processando agora</h2>{job.next_discipline ? <span className="badge">Próxima disciplina prevista: {job.next_discipline}{job.next_priority && nextReason[job.next_priority] ? ` · ${nextReason[job.next_priority]}` : ''}</span> : null}</div>
       {job.title ? <><p>{job.title} <span className="secondary">· {job.discipline ?? 'Disciplina indisponível'}</span></p>
       <div className="progress-caption small"><span>{typeof job.checkpoints_done === 'number' && typeof job.checkpoints_total === 'number' ? `${job.checkpoints_done} de ${job.checkpoints_total} checkpoints concluídos` : 'Checkpoints indisponíveis'}</span><span>{typeof job.progress === 'number' ? `${format(Math.round(job.progress * 1000) / 10)}%` : 'Indisponível'}</span></div>
       <Progress label="Aula em processamento" value={job.progress ?? null} /></> : <p className="secondary small">Nenhuma aula em processamento.</p>}
@@ -104,10 +105,10 @@ function Dashboard({ load = loadSnapshot, now = Date.now }: { load?: () => Promi
     {data?.disciplines?.length ? <section className="card library-card" aria-labelledby="disciplines-title"><h2 id="disciplines-title" className="card-title">Transcrições por disciplina</h2>
       <div className="table-scroll"><table className="discipline-table"><thead><tr><th>Disciplina</th><th className="num">Elegíveis</th><th className="num">Aprovadas</th><th className="num">Pendentes</th><th className="num">Concluído</th><th>Última aprovada</th></tr></thead>
       <tbody>{data.disciplines.map(d => { const lagging = (d.ready ?? 0) > 0 && typeof d.last_done_at === 'number' && clock / 1000 - d.last_done_at > LAGGING_S; return <tr key={d.discipline}>
-        <td>{d.discipline}</td><td className="num">{format(d.total)}</td><td className="num">{format(d.done)}</td><td className="num">{format(typeof d.pending === 'number' && typeof d.review === 'number' ? d.pending + d.review : null)}</td>
+        <td>{d.discipline}</td><td className="num">{format(d.total)}</td><td className="num">{format(d.done)}</td><td className="num">{format(typeof d.pending === 'number' && typeof d.review === 'number' ? d.pending + d.review + (d.unavailable ?? 0) : null)}{d.unavailable ? <span className="secondary"> · {format(d.unavailable)} sem fonte</span> : null}</td>
         <td className="num">{d.total ? `${format(Math.round((d.done ?? 0) / d.total * 1000) / 10)}%` : '—'}</td>
         <td className={lagging ? 'lagging' : 'secondary'} title={d.last_title ?? undefined}>{typeof d.last_done_at === 'number' ? `${d.last_title ?? 'Aula'} · ${since(d.last_done_at, clock)}` : 'Nenhuma ainda'}</td></tr>; })}</tbody></table></div>
-      <p className="micro muted">Somente versões atuais; superseded e disciplinas excluídas pelo proprietário não entram nos totais. Laranja: fontes prontas e nenhuma aprovação há mais de 48 h.</p>
+      <p className="micro muted">Somente versões atuais; aulas rejeitadas pela política de fonte e disciplinas excluídas pelo proprietário não entram nos totais. A fila prioriza o menor percentual aprovado, com limite de espera. Laranja: fontes prontas e nenhuma aprovação há mais de 48 h.</p>
     </section> : null}
     <section aria-labelledby="overview-title"><div className="section-heading"><h2 id="overview-title">Seu acervo 📚</h2><span className="badge small">Sistema</span></div>
       <div className="metrics">

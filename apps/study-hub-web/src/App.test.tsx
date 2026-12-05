@@ -122,17 +122,19 @@ describe('Dashboard read-only', () => {
     const nowMs = Date.parse('2026-12-04T22:30:00Z');
     render(<App now={() => nowMs} load={async () => ({ ...snapshot, catalog: { lessons: 3322 },
       integrations: { catalog: 'ok', downloads: 'ok', onedrive: 'ok', whisper: 'ok', api_fo: 'ok', mcp_anki: 'warn', tunnel: 'fail', disk: 'unknown' },
-      processing: { title: 'Análise Combinatória', discipline: 'Matemática', progress: 0.62, checkpoints_done: 2, checkpoints_total: 4, next_discipline: 'Métodos de Estudo' },
+      processing: { title: 'Análise Combinatória', discipline: 'Matemática', progress: 0.62, checkpoints_done: 2, checkpoints_total: 4, next_discipline: 'Métodos de Estudo', next_priority: 'starvation' },
       disciplines: [
-        { discipline: 'Física', total: 357, done: 37, review: 0, pending: 320, ready: 320, last_done_at: nowMs / 1000 - 3600, last_title: 'Ondulatória' },
-        { discipline: 'Biologia', total: 328, done: 2, review: 1, pending: 325, ready: 325, last_done_at: nowMs / 1000 - 72 * 3600, last_title: 'Bioquímica' },
+        { discipline: 'Física', total: 357, done: 37, review: 0, pending: 320, ready: 320, unavailable: 0, last_done_at: nowMs / 1000 - 3600, last_title: 'Ondulatória' },
+        { discipline: 'Biologia', total: 328, done: 2, review: 1, pending: 315, ready: 315, unavailable: 10, last_done_at: nowMs / 1000 - 72 * 3600, last_title: 'Bioquímica' },
         { discipline: 'Química', total: 326, done: 0, review: 0, pending: 326, ready: 326, last_done_at: null, last_title: null }] })} />);
     await screen.findByText('Processando agora');
     expect(screen.getByText('Túnel OpenAI: falha')).toBeTruthy();
     expect(screen.getByText('MCP Anki: atenção')).toBeTruthy();
     expect(screen.getByText('Disco: indisponível')).toBeTruthy();
     expect(screen.getByText('2 de 4 checkpoints concluídos')).toBeTruthy();
-    expect(screen.getByText('Próxima disciplina prevista: Métodos de Estudo')).toBeTruthy();
+    expect(screen.getByText('Próxima disciplina prevista: Métodos de Estudo · limite de espera')).toBeTruthy();
+    // Pending includes lessons whose original is temporarily missing, flagged apart from approvals.
+    expect(screen.getByText('· 10 sem fonte').parentElement?.textContent).toBe('326 · 10 sem fonte');
     expect(screen.getByRole('progressbar', { name: 'Aula em processamento' }).getAttribute('aria-valuenow')).toBe('62');
     expect(screen.getByText('3.322 aulas no catálogo')).toBeTruthy();
     expect(screen.getByText('Bioquímica · há 3 d').className).toBe('lagging');

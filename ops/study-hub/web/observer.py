@@ -212,12 +212,13 @@ THROUGHPUT_KEYS = ('inferred_24h_s', 'inferred_7d_s', 'approved_24h', 'approved_
                    'median_wall_per_audio', 'audio_per_day_s', 'eta_seconds')
 INTEGRATIONS = ('catalog', 'downloads', 'onedrive', 'whisper', 'api_fo', 'mcp_anki', 'tunnel', 'disk')
 INTEGRATION_STATES = frozenset(('ok', 'warn', 'fail', 'unknown'))
+NEXT_PRIORITIES = frozenset(('resume', 'reuse', 'starvation', 'lowest_progress'))
 
 
 def discipline_projection(item):
     item = mapping(item)
     return {'discipline': short_text(item.get('discipline'), 60) or 'Outros',
-            **{key: count(item.get(key)) for key in ('total', 'done', 'review', 'pending', 'ready')},
+            **{key: count(item.get(key)) for key in ('total', 'done', 'review', 'pending', 'ready', 'unavailable')},
             'last_done_at': finite(item.get('last_done_at')),
             'last_title': short_text(item.get('last_title'), 120)}
 
@@ -231,7 +232,8 @@ def processing_projection(item):
             'progress': progress if progress is not None and progress <= 1 else None,
             'checkpoints_done': count(item.get('checkpoints_done')),
             'checkpoints_total': count(item.get('checkpoints_total')),
-            'next_discipline': short_text(item.get('next_discipline'), 60)}
+            'next_discipline': short_text(item.get('next_discipline'), 60),
+            'next_priority': item.get('next_priority') if item.get('next_priority') in NEXT_PRIORITIES else None}
 
 
 def project(raw):
