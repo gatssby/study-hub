@@ -45,11 +45,37 @@ def test_authentication_error_remains_real_failure_not_unavailability(mvp_case):
         raise subprocess.CalledProcessError(4, cmd, stderr='401 Unauthorized: token expired')
 
     case = mvp_case(runner=denied)
-    result = case.worker.run_once()
-    assert (result['state'], result['reason']) == ('queued', 'source_authentication_failed')
+    # An expired OneDrive token hits every job alike: it must not exhaust attempts and
+    # permanently fail the queue (max_attempts=3) before the credential is renewed.
+    for _ in range(4):
+        result = case.worker.run_once()
+        assert (result['state'], result['reason']) == ('queued', 'source_authentication_failed')
+        with case.store.conn:
+            case.store.conn.execute('UPDATE transcription_jobs SET retry_at=NULL')  # backoff elapsed
+    # Still an authentication error, not a source unavailability.
     assert case.store.conn.execute('SELECT COUNT(*) FROM transcription_source_deferrals').fetchone()[0] == 0
     assert case.store.get_transcript(case.lesson_id) is None
-    assert case.store.conn.execute('SELECT attempts FROM transcription_jobs').fetchone()[0] == 1
+    row = case.store.conn.execute('SELECT state,attempts,last_error FROM transcription_jobs').fetchone()
+    assert tuple(row) == ('queued', 0, 'source_authentication_failed')
+
+
+def test_onedrive_outage_backs_off_without_failing_and_resumes(mvp_case):
+    calls = []
+
+    def offline(cmd, **kwargs):
+        calls.append(cmd)
+        raise subprocess.CalledProcessError(
+            1, cmd, stderr='Failed to copy: dial tcp: lookup graph.microsoft.com: no such host')
+
+    case = mvp_case(runner=offline)
+    result = case.worker.run_once()
+    assert (result['state'], result['reason']) == ('queued', 'source_download_failed')
+    row = case.store.conn.execute('SELECT state,attempts,retry_at FROM transcription_jobs').fetchone()
+    assert (row['state'], row['attempts']) == ('queued', 0)  # an outage never exhausts attempts
+    assert case.worker.run_once() == {'state': 'idle'}  # no tight retry loop against a dead remote
+    assert len(calls) == 1 and case.store.get_transcript(case.lesson_id) is None
+    assert not list(case.worker.roots()[0].iterdir())
+    assert case.queue.lease('after-outage', now=row['retry_at'] + 1)['lesson_id'] == case.lesson_id
 
 
 def test_short_transfer_is_isolated_and_not_retried_in_same_cycle(mvp_case):

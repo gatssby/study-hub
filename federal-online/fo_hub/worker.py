@@ -277,7 +277,9 @@ class Worker:
             detail = (exc.stderr or '').casefold()
             if any(x in detail for x in ('unauthorized', 'forbidden', 'invalid token', 'status code 401',
                                          'status code 403')):
-                raise JobProblem('source_authentication_failed') from exc
+                # Credential-wide, not this job's fault: back off without spending attempts
+                # (it is not a source deferral, so the source stays eligible once renewed).
+                raise JobProblem('source_authentication_failed', defer=True) from exc
             if any(x in detail for x in ('object not found', 'file not found', '404 not found')):
                 raise JobProblem('remote_object_not_found', defer=True) from exc
             if 'sizes differ' in detail:

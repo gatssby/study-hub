@@ -80,6 +80,9 @@ def test_apply_removes_only_derived_data_of_the_canonical_disciplines(world, tmp
     lessons_before = db.execute('SELECT * FROM lessons ORDER BY lesson_id').fetchall()
     sources_before = db.execute('SELECT * FROM lesson_video_sources ORDER BY lesson_id').fetchall()
     assert count(db, 'transcripts', world['targets']) == 1
+    served = 'SELECT discipline, last_selection FROM transcription_rr_disciplines'
+    served_before = dict(db.execute(served))
+    assert served_before['Ciências Básicas'] == max(served_before.values())
     report = de.apply(world['db'], world['state'], TARGET, backup_root=tmp_path / 'backups')
 
     assert report['lessons'] == len(world['targets']) == 4
@@ -98,8 +101,12 @@ def test_apply_removes_only_derived_data_of_the_canonical_disciplines(world, tmp
     assert dict(db.execute('SELECT discipline, reason FROM transcription_discipline_exclusions')) == {
         'Inglês': 'owner_authorized_exact_exclusion', 'Espanhol': 'owner_authorized_exact_exclusion',
         **{name: 'owner_authorized_exact_exclusion' for name in TARGET}}
-    assert 'Ciências Básicas' not in dict(db.execute(
-        'SELECT discipline, last_selection FROM transcription_rr_disciplines'))
+    # Excluded disciplines leave the starvation clock; the others keep their history.
+    assert dict(db.execute(served)) == {k: v for k, v in served_before.items() if k not in TARGET}
+    db.close()
+    picked = world['q'].lease('w2')
+    assert picked['discipline'] not in TARGET
+    db = sqlite3.connect(world['db'])
 
     # The protected backup holds the pre-change rows and the removed checkpoint.
     backup = Path(report['backup'])
