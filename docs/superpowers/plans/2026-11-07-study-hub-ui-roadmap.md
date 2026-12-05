@@ -38,7 +38,7 @@ Detalhes, fórmula e rollback: `federal-online/transcription/ACTIVATION.md`, se�
 - [x] Simulação 50/100/250/500 jobs no catálogo real: spread 16,7 → 6,5 p.p. (40 % review) ou 1,7 p.p. (sem review) contra 50,2 / 91,5 p.p. do RR atual; líderes esperam no máximo ~2 dias.
 - [x] Testes: 17 focados no scheduler + regressões FO, observer e frontend.
 - [x] Painel lê a decisão do próprio scheduler (`preview`), percentual consistente e "sem fonte" separado de concluído.
-- [x] Deploy no limite entre jobs (05/12 01:38 UTC): backup SQLite íntegro, SHA dos arquivos conferido, aula interrompida retomada, worker único, 0 leases obsoletos, API FO/MCP Anki/túnel ok, painel prevendo a mesma disciplina que o scheduler.
+- [x] Deploy no limite entre jobs (05/12 01:38 UTC): backup SQLite íntegro, SHA dos arquivos conferido, aula interrompida retomada, worker único, 0 leases obsoletos, API FO/MCP Anki/túnel ok, painel prevendo a mesma disciplina que o scheduler. Primeira escolha real (03:12 UTC): Ciências Básicas, como previsto; próxima prevista Redação.
 - [ ] Homologação em produção do equilíbrio: exige dezenas de conclusões reais (≈ 20 jobs/dia); acompanhar o spread do painel por ≥ 7 dias.
 
 ### Sprint 3 — preparado, não iniciado
