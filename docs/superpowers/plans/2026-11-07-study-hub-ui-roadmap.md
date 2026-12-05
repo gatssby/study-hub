@@ -1,9 +1,9 @@
 # Study Hub — roadmap UI e observabilidade
-Atualização: 04/12/2026 UTC. Documento ativo. As seções "Sprint 1" e "Sprint 2" abaixo são o estado vigente; todas as seções posteriores são histórico técnico preservado, não instruções atuais (inclui Parakeet/revisor acústico, Cronograma FO e gates anteriores ao MVP).
+Atualização: 05/12/2026 UTC. Documento ativo. As seções "Sprint 1", "Sprint 2", "Sprint 3A" e "Sprint 3" abaixo são o estado vigente; todas as seções posteriores são histórico técnico preservado, não instruções atuais (inclui Parakeet/revisor acústico, Cronograma FO e gates anteriores ao MVP).
 
 ## Escopo definitivo do MVP
 
-Somente: (1) coleta e atualização automáticas do Federal Online; (2) transcrição contínua com Whisper large-v3, Round Robin entre disciplinas e ordem pedagógica; (3) publicação automática das transcrições aprovadas para o Plugin Anki GPT vNext; (4) hub informativo em `https://study.gatssby.com.br`. Não é um LMS; sem novos modelos, filas ou bancos.
+Somente: (1) coleta e atualização automáticas do Federal Online; (2) transcrição contínua com Whisper large-v3, Round Robin compensatório por percentual de conclusão entre disciplinas e ordem pedagógica; (3) publicação automática das transcrições aprovadas para o Plugin Anki GPT vNext; (4) hub informativo em `https://study.gatssby.com.br`. Não é um LMS; sem novos modelos, filas ou bancos.
 
 ## Sprint 1 — recuperação operacional (04/12/2026)
 
@@ -28,9 +28,22 @@ Detalhes e evidências: `federal-online/transcription/ACTIVATION.md`, seção Sp
 
 **Decisão de aceite:** Sprints 1.1 + 2 aprovados para avançar ao Sprint 3, sem considerar homologação global do catálogo concluída. A guarda de duração é um filtro de incompatibilidade, não prova positiva de identidade; confirmar também a associação aula/original. A ETA de ~150 dias é estimativa, não prazo; com 25.865 s/24 h observados na sessão, a fila de 4.520.726 s corresponderia a ~175 dias se a taxa permanecesse constante. Priorizar benchmark de throughput e estabilidade antes de merge; não trocar o modelo sem decisão explícita.
 
+### Sprint 3A — Round Robin compensatório por percentual (05/12/2026)
+
+Detalhes, fórmula e rollback: `federal-online/transcription/ACTIVATION.md`, seção Sprint 3A; simulação: `federal-online/transcription/SPRINT3A-SIMULATION.md`. Commits: `6b1606e` (scheduler), `cb04ef0` (painel).
+
+- [x] Diagnóstico com snapshot novo: 143 aprovadas em 2.834 aulas elegíveis; História, Física e Geografia com 89,5 %; seis disciplinas em 0.
+- [x] Próxima aula = disciplina com menor `(aprovadas + em execução) / total elegível`; empate pela seleção mais antiga; retomada e reuso por SHA-256 continuam antes; ordem pedagógica dentro da disciplina.
+- [x] Guarda de starvation persistente com um parâmetro: atende primeiro a disciplina cujas seleções perdidas × acervo ≥ 3 × acervo total (nunca abaixo de 1/3 do ritmo médio).
+- [x] Simulação 50/100/250/500 jobs no catálogo real: spread 16,7 → 6,5 p.p. (40 % review) ou 1,7 p.p. (sem review) contra 50,2 / 91,5 p.p. do RR atual; líderes esperam no máximo ~2 dias.
+- [x] Testes: 17 focados no scheduler + regressões FO, observer e frontend.
+- [x] Painel lê a decisão do próprio scheduler (`preview`), percentual consistente e "sem fonte" separado de concluído.
+- [x] Deploy no limite entre jobs (05/12 01:38 UTC): backup SQLite íntegro, SHA dos arquivos conferido, aula interrompida retomada, worker único, 0 leases obsoletos, API FO/MCP Anki/túnel ok, painel prevendo a mesma disciplina que o scheduler.
+- [ ] Homologação em produção do equilíbrio: exige dezenas de conclusões reais (≈ 20 jobs/dia); acompanhar o spread do painel por ≥ 7 dias.
+
 ### Sprint 3 — preparado, não iniciado
 
-- [ ] Round Robin: só 3 inferências reais desde a restauração (Matemática → Métodos de Estudo → Literatura retomada, próxima Português); confirmar a distribuição em ≥ 1 ciclo completo pelo painel por disciplina.
+- [ ] Round Robin: substituído pelo compensatório no Sprint 3A; confirmar a distribuição real pelo painel por disciplina (homologação pendente do Sprint 3A).
 - [ ] Estabilidade prolongada: 7 dias sem intervenção; conferir diariamente fila, leases, reinícios, `media_changed` por coleta e alertas do dashboard.
 - [ ] Catálogo: confirmar que as recoletas automáticas do Semiextensivo, Intensivo e Matemática Básica zeraram as 254 divergências restantes (auditoria de playlists da seção Sprint 2 do runbook).
 - [ ] Qualidade acadêmica por amostragem: WER/CER com referência humana em amostra estratificada por disciplina; QA técnico não substitui isso.

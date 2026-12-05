@@ -24,7 +24,7 @@ API Anki antiga na porta 8767 foi retirada. Arquivos locais legados com alteraç
 
 ## Escopo do MVP
 
-Somente quatro funções: coleta automática do Federal Online, transcrição contínua (Whisper large-v3, Round Robin entre disciplinas em ordem pedagógica), publicação automática das transcrições aprovadas para o Anki GPT vNext (API FO + MCP) e hub informativo em `study.gatssby.com.br`. Não é um LMS.
+Somente quatro funções: coleta automática do Federal Online, transcrição contínua (Whisper large-v3, Round Robin compensatório pelo percentual de conclusão de cada disciplina, em ordem pedagógica), publicação automática das transcrições aprovadas para o Anki GPT vNext (API FO + MCP) e hub informativo em `study.gatssby.com.br`. Não é um LMS.
 
 ## Transcrição
 
