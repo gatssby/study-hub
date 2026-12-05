@@ -1,5 +1,5 @@
 # Study Hub — roadmap UI e observabilidade
-Atualização: 05/12/2026 UTC. Documento ativo. As seções "Sprint 1", "Sprint 2", "Sprint 3A" e "Sprint 3" abaixo são o estado vigente; todas as seções posteriores são histórico técnico preservado, não instruções atuais (inclui Parakeet/revisor acústico, Cronograma FO e gates anteriores ao MVP).
+Atualização: 05/12/2026 UTC. Documento ativo. As seções "Sprint 1", "Sprint 2" e "Sprint 3A–3D" abaixo são o estado vigente; todas as seções posteriores são histórico técnico preservado, não instruções atuais (inclui Parakeet/revisor acústico, Cronograma FO e gates anteriores ao MVP).
 
 ## Escopo definitivo do MVP
 
@@ -41,16 +41,27 @@ Detalhes, fórmula e rollback: `federal-online/transcription/ACTIVATION.md`, se�
 - [x] Deploy no limite entre jobs (05/12 01:38 UTC): backup SQLite íntegro, SHA dos arquivos conferido, aula interrompida retomada, worker único, 0 leases obsoletos, API FO/MCP Anki/túnel ok, painel prevendo a mesma disciplina que o scheduler. Primeira escolha real (03:12 UTC): Ciências Básicas, como previsto; próxima prevista Redação.
 - [ ] Homologação em produção do equilíbrio: exige dezenas de conclusões reais (≈ 20 jobs/dia); acompanhar o spread do painel por ≥ 7 dias.
 
-### Sprint 3 — preparado, não iniciado
+**Auditoria externa — 05/12/2026, 03:22 UTC:** implementação aprovada. SHA-256 do scheduler e do observer na VPS idênticos ao HEAD `e84d349`; um worker, zero reinícios automáticos e leases obsoletos, readiness do túnel 200. Consulta externa `fo_get_sync_status`: 145 publicadas, 2.688 queued, 1 leased; Ciências Básicas em processamento, próxima Redação por menor progresso. Os 683 testes são resultados relatados pelo Hermes, não reexecutados nesta auditoria. O parâmetro P=3 limita oportunidades de espera sob elegibilidade, não garante aprovação nem prazo em horas. Os 40% de review são um cenário histórico conservador, não uma estimativa da taxa atual.
 
-- [ ] Round Robin: substituído pelo compensatório no Sprint 3A; confirmar a distribuição real pelo painel por disciplina (homologação pendente do Sprint 3A).
-- [ ] Estabilidade prolongada: 7 dias sem intervenção; conferir diariamente fila, leases, reinícios, `media_changed` por coleta e alertas do dashboard.
-- [ ] Catálogo: confirmar que as recoletas automáticas do Semiextensivo, Intensivo e Matemática Básica zeraram as 254 divergências restantes (auditoria de playlists da seção Sprint 2 do runbook).
-- [ ] Qualidade acadêmica por amostragem: WER/CER com referência humana em amostra estratificada por disciplina; QA técnico não substitui isso.
-- [ ] Recuperação de falhas: reboot completo da VPS (até hoje só restart de unit), queda de OneDrive e expiração de sessão do portal.
-- [ ] Throughput: ≈30 mil s de áudio/dia observados (126 amostras, mediana 2,76 s de processamento por s de áudio) com fila de ≈4,5 M s (ETA ≈ 150 dias); avaliar threads/agendamento sem trocar o modelo.
-- [ ] Consolidar `feat/study-hub-migration` em `main` (separar o trabalho Anki pendente do workspace).
-- [ ] PDFs: revisão das páginas OCR bloqueadas.
+### Sprint 3B + parte técnica do 3C — desempenho, qualidade e resiliência (próxima sessão)
+
+- [ ] Medir baseline atual de throughput ponta a ponta, RTF, CPU, memória, I/O, download, preparação, inferência e QA; identificar gargalo e recalcular ETA com amostras comparáveis.
+- [ ] Benchmark controlado do mesmo Whisper large-v3 FP16 na VPS: threads e parâmetros suportados, configuração/build ARM64 e otimizações de I/O comprovadamente úteis. Comparar mesma amostra, parâmetros de qualidade e carga; não disputar CPU com produção. Só implantar ganho material e reproduzível sem regressão de qualidade ou de outros serviços; manter um worker. Sem troca de modelo, quantização ou novo ASR nesta missão.
+- [ ] Qualidade acadêmica: amostra estratificada de áudio privado, referências humanas quando disponíveis; WER/CER, omissões, termos técnicos, números, negações e timestamps. Sem referência humana confiável, declarar pendência em vez de atribuir WER fictício. QA técnico não substitui fidelidade.
+- [ ] Catálogo: recontar as 254 divergências históricas após recoletas de Semiextensivo, Intensivo e Matemática Básica; verificar associação positiva aula/original, resolver apenas casos comprovados, não despublicar aprovadas por engano.
+- [ ] Recuperação: testar restart/checkpoints e simular indisponibilidade de OneDrive e sessão expirada em isolamento. Preparar plano de reboot completo; executar somente com janela segura e autorização específica, considerando n8n e outros serviços.
+- [ ] Regressões, deploy reversível e smoke da API, MCP, túnel e painel; registrar métricas de antes/depois. Não alterar scheduler compensatório sem falha comprovada.
+
+### Sprint 3C — homologação final
+
+- [ ] Observar 7 dias reais sem intervenção relevante após última mudança de produção; acompanhar spread, seleções/espera por disciplina, fila, leases, reinícios, revisões, media_changed e throughput; substituir o critério de ciclo fixo pelo comportamento proporcional do compensatório.
+- [ ] Concluir validação acadêmica humana pendente, auditoria do catálogo, teste de reboot autorizado e recuperação de falhas restantes.
+- [ ] PDFs: revisar somente bloqueios que afetem o escopo do MVP, manter privacidade; revisão ampla de OCR é backlog não bloqueante.
+
+### Sprint 3D — consolidação e encerramento
+
+- [ ] Consolidar `feat/study-hub-migration` em `main` somente após gates de qualidade/estabilidade, isolando trabalho Anki preexistente; revisar diff, conflitos, testes e rollback antes de merge.
+- [ ] Runbook final, backup/restauração e versão de produção rastreável. Encerrar desenvolvimento ativo do MVP; acervo continua sendo transcrito autonomamente.
 
 ## MVP de transcrição em produção — 23/11/2026 UTC
 
