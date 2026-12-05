@@ -68,7 +68,7 @@ describe('Dashboard read-only', () => {
     const throughput = { inferred_24h_s: 25856, inferred_7d_s: 210112, approved_24h: 8, approved_7d: 74, recovered_24h: 2, recovered_7d: 2, review_24h: 0, review_7d: 55, comparable_samples: 126, window_s: 604800, median_wall_per_audio: 2.759, audio_per_day_s: 30016, eta_seconds: 12342728 };
     render(<App load={async () => ({ ...snapshot, throughput, pace: { remaining_active_audio_s: 4287959, ignored_jobs: 178, excluded_disciplines: ['Ciências Básicas', 'Espanhol', 'Inglês', 'Métodos de Estudo', 'Simulados'] }, downloads: { verified: 2997, error: 5, unavailable: 3, other: 0, verified_bytes: 439403911772 }, reviews: [{ discipline: 'Química', severity: 'grave', reasons: { bad_timestamp: 2 }, intervals: [[2091, 2121]], state: 'review' }] })} />);
     await screen.findByText('7,2 h de áudio inferido em 24 h');
-    expect(screen.getByText(/Fora da transcrição por decisão do proprietário: Ciências Básicas, Espanhol, Inglês, Métodos de Estudo, Simulados \(178 jobs preservados\)\./)).toBeTruthy();
+    expect(screen.getByText(/Fora da transcrição por decisão do proprietário: Ciências Básicas, Espanhol, Inglês, Métodos de Estudo, Simulados \(178 job\(s\) fora da previsão\)\./)).toBeTruthy();
     expect(screen.queryByText(/Inglês\/Espanhol fora da previsão/)).toBeNull();
     expect(screen.getByText('58,4 h em 7 dias')).toBeTruthy();
     expect(screen.getByText('8 aprovadas em 24 h (2 sem nova inferência)')).toBeTruthy();
