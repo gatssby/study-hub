@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import closing, contextmanager
 import fcntl
+from fractions import Fraction
 import json
 import math
 import os
@@ -34,10 +35,13 @@ TRANSCRIPT_SOURCE_ERRORS = {'remote_object_not_found', 'source_duration_mismatch
                             'source_download_size_mismatch'}
 RESET_TABLES = ('transcript_segments', 'transcript_source_bindings', 'transcripts',
                 'transcription_job_bindings', 'transcription_jobs', 'focused_reviews',
-                'transcription_rr_cursor', 'transcription_breaker',
+                'transcription_rr_cursor', 'transcription_rr_disciplines', 'transcription_breaker',
                 'transcription_job_phases', 'transcription_review_log')
 RESET_WRITE_TABLES = {*RESET_TABLES, 'transcription_mvp_reset'}
 INTERRUPTED = 'interrupted'
+# Starvation guard: no discipline advances slower than 1/STARVATION_PACE of the
+# average percentage pace. Chosen by simulation over the real catalog (Sprint 3A).
+STARVATION_PACE = 3
 
 
 class LeaseLost(RuntimeError):
@@ -93,22 +97,162 @@ def _install_queue_schema(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS transcription_rr_cursor(id INTEGER PRIMARY KEY CHECK(id=1),
         last_discipline TEXT,cycle INTEGER,updated_at REAL)''')
     conn.execute('INSERT OR IGNORE INTO transcription_rr_cursor VALUES(1,NULL,0,0)')
+    # Compensatory scheduling: ordinal of each discipline's last normal selection.
+    # The global count is MAX(last_selection). Rollback: DROP TABLE (unused by older code).
+    conn.execute('''CREATE TABLE IF NOT EXISTS transcription_rr_disciplines(
+        discipline TEXT PRIMARY KEY, last_selection INTEGER NOT NULL, selected_at REAL)''')
 
 
 def _discipline_order(name):
     return unicodedata.normalize('NFKD', name or '').encode('ascii', 'ignore').decode().casefold(), name or ''
 
 
-def _round_robin(jobs, last_discipline):
-    '''Next discipline after the persisted cursor, then its first lesson pedagogically.'''
+def _excluded(conn):
+    if 'transcription_discipline_exclusions' not in table_names(conn):
+        return set()
+    return {r[0] for r in conn.execute('SELECT discipline FROM transcription_discipline_exclusions')}
+
+
+def _discipline_counts(conn, sources):
+    '''Per-discipline progress shared by the scheduler and the dashboard.
+
+    total: current versions of present lessons in the queue (done, review, leased,
+    queued, failed). A current version whose original is temporarily missing
+    (no available source row for this version) stays in total as 'unavailable' even
+    after the MVP reconcile parks it as superseded, so a OneDrive hiccup never moves
+    the percentage. Versions the eligibility policy rejects while their original is
+    present (stream first seen on another lesson, duplicate provisional alias) are
+    permanent exclusions, as are historical versions, absent lessons, stale/ignored
+    jobs and owner-excluded disciplines. done: approved current versions only.
+    '''
+    excluded = _excluded(conn)
+    counts, seen = {}, set()
+
+    def add(discipline, bucket):
+        c = counts.setdefault(discipline, dict.fromkeys(
+            ('total', 'done', 'review', 'pending', 'leased', 'unavailable', 'ready'), 0))
+        c['total'] += 1
+        c['pending' if bucket in ('queued', 'failed') else bucket] += 1
+        c['pending'] += bucket == 'leased'
+
+    for row in conn.execute('''SELECT j.lesson_id,j.version,j.state,l.subject,l.front,l.module,
+            COALESCE(s.available=1 AND s.revision=CAST(l.version AS TEXT) AND s.size>0, 0) AS has_source
+            FROM transcription_jobs j JOIN lessons l USING(lesson_id)
+            LEFT JOIN lesson_video_sources s USING(lesson_id)
+            WHERE l.present=1 AND j.version=l.version
+              AND j.state IN ('done','review','leased','queued','failed','superseded')'''):
+        key, state = _key(row), row['state']
+        source = sources.get(key)
+        if source is None and state in ('queued', 'leased', 'superseded'):
+            if row['has_source']:
+                continue  # rejected by the eligibility policy, not missing
+            state = 'unavailable'
+        elif state == 'superseded':
+            state = 'queued'  # eligible again: the next reconcile requeues it
+        discipline = source['discipline'] if source else discipline_for(row['subject'], row['front'], row['module'])
+        if discipline in excluded:
+            continue
+        seen.add(key)
+        add(discipline, state)
+    for key, source in sources.items():
+        if key not in seen:  # eligible; the next lease seeds its job
+            add(source['discipline'], 'queued')
+    return counts
+
+
+def _candidates(conn, sources, now, lesson_id=None, max_source_bytes=None):
+    '''Executable jobs: queued, with a current eligible source, not deferred or busy.
+
+    Eligible versions whose job is missing or parked as superseded are included as the
+    reconcile at lease time would requeue them, so a read-only preview matches lease().
+    '''
+    busy = {r[0] for r in conn.execute('''SELECT b.remote_path FROM transcription_job_bindings b
+        JOIN transcription_jobs j USING(lesson_id,version) WHERE j.state='leased' ''')}
+    deferred = {tuple(r) for r in conn.execute('''SELECT lesson_id,version,remote_path,size
+        FROM transcription_source_deferrals WHERE retry_after>?''', (now,))}
+    jobs = {_key(r): dict(r) for r in conn.execute('SELECT * FROM transcription_jobs')}
+    out = []
+    for key, source in sources.items():
+        row = jobs.get(key)
+        if row is None or row['state'] == 'superseded':
+            row = {**(row or {'max_attempts': 3, 'created_at': None}), 'lesson_id': key[0], 'version': key[1],
+                   'state': 'queued', 'attempts': 0, 'retry_at': None, 'last_error': None, 'progress': 0,
+                   'updated_at': (row or {}).get('updated_at')}
+        if (row['state'] != 'queued' or row['attempts'] >= row['max_attempts']
+                or (row['retry_at'] or 0) > now
+                or (lesson_id is not None and key[0] != lesson_id)
+                or (max_source_bytes is not None and source['size'] > max_source_bytes)
+                or source['remote_path'] in busy
+                or (*key, source['remote_path'], source['size']) in deferred):
+            continue
+        out.append({**row, **source})
+    return out
+
+
+def _select(conn, jobs, counts):
+    '''(job, priority) for the next lease; reads only.
+
+    1. resume: the lesson interrupted once resumes from its checkpoints.
+    2. reuse: the current original is the one an approved older version was bound to
+       (a download and a SHA-256 check, never a new inference).
+    3. starvation: a discipline whose selections-since-served x total reached
+       STARVATION_PACE x the whole scope (it would otherwise advance slower than
+       1/STARVATION_PACE of the average pace); the one waiting longest first.
+    4. lowest_progress: lowest (approved + running) / total; ties go to the
+       discipline served longest ago, then name. Inside a discipline: pedagogical order.
+    '''
+    if not jobs:
+        return None, None
+    interrupted = [j for j in jobs if j['last_error'] == INTERRUPTED]
+    if interrupted:
+        return min(interrupted, key=lambda j: (j['updated_at'] or '', j['lesson_id'])), 'resume'
+    approved = {tuple(r) for r in conn.execute(f'''SELECT b.lesson_id,b.version,b.remote_path,b.size
+        FROM transcript_source_bindings b JOIN transcripts t USING(lesson_id,version)
+        WHERE t.corpus='{ACCEPTED_CORPUS}' AND json_valid(t.qa_json)
+          AND json_extract(t.qa_json,'$.passed')=1
+          AND json_extract(t.qa_json,'$.source_sha256') IS NOT NULL''')}
+    reusable = {(lid, path, size) for lid, _, path, size in approved}
+    reuse = [j for j in jobs if (j['lesson_id'], j['remote_path'], j['size']) in reusable
+             and (j['lesson_id'], j['version'], j['remote_path'], j['size']) not in approved]
+    if reuse:
+        return min(reuse, key=lambda j: (j['updated_at'] or '', j['lesson_id'])), 'reuse'
+    served = (dict(conn.execute('SELECT discipline,last_selection FROM transcription_rr_disciplines'))
+              if 'transcription_rr_disciplines' in table_names(conn) else {})
+    selections = max(served.values(), default=0)
     groups = {}
     for job in jobs:
         groups.setdefault(job['discipline'], []).append(job)
-    names = sorted(groups, key=_discipline_order)
-    after = [n for n in names if last_discipline is None
-             or _discipline_order(n) > _discipline_order(last_discipline)]
-    name = (after or names)[0]
-    return min(groups[name], key=pedagogical_key), bool(last_discipline) and not after
+    scope = sum(c['total'] for c in counts.values())
+    starved = [n for n in groups
+               if (selections - served.get(n, 0)) * counts[n]['total'] >= STARVATION_PACE * scope]
+    if starved:
+        name = min(starved, key=lambda n: (served.get(n, 0), _discipline_order(n)))
+        priority = 'starvation'
+    else:
+        name = min(groups, key=lambda n: (Fraction(counts[n]['done'] + counts[n]['leased'], counts[n]['total']),
+                                          served.get(n, 0), _discipline_order(n)))
+        priority = 'lowest_progress'
+    return min(groups[name], key=pedagogical_key), priority
+
+
+def preview(conn, now=None):
+    '''Read-only: per-discipline counts and the decision lease() would take now.
+
+    The dashboard uses this instead of re-implementing the scheduler.
+    '''
+    now = time.time() if now is None else now
+    factory, conn.row_factory = conn.row_factory, sqlite3.Row
+    try:
+        sources = _eligible_sources(conn)
+        counts = _discipline_counts(conn, sources)
+        jobs = _candidates(conn, sources, now)
+        for job in jobs:
+            counts[job['discipline']]['ready'] += 1
+        job, priority = _select(conn, jobs, counts)
+    finally:
+        conn.row_factory = factory
+    return {'disciplines': counts,
+            'next': None if job is None else {'discipline': job['discipline'], 'priority': priority}}
 
 
 def _first_stream_media(conn):
@@ -277,50 +421,26 @@ class TranscriptionQueue:
             self._recover(now)
             sources = _eligible_sources(self.c)
             self._reconcile(sources)
-            busy = {r[0] for r in self.c.execute('''SELECT b.remote_path FROM transcription_job_bindings b
-                JOIN transcription_jobs j USING(lesson_id,version) WHERE j.state='leased' ''')}
-            deferred = {tuple(r) for r in self.c.execute('''SELECT lesson_id,version,remote_path,size
-                FROM transcription_source_deferrals WHERE retry_after>?''', (now,))}
-            jobs = []
-            for row in self.c.execute('''SELECT * FROM transcription_jobs WHERE state='queued'
-                AND attempts<max_attempts AND COALESCE(retry_at,0)<=?''', (now,)):
-                source = sources.get(_key(row))
-                if (source is None or (lesson_id is not None and source['lesson_id'] != lesson_id)
-                        or (max_source_bytes is not None and source['size'] > max_source_bytes)
-                        or source['remote_path'] in busy
-                        or (*_key(row), source['remote_path'], source['size']) in deferred):
-                    continue
-                jobs.append({**dict(row), **source})
-            if not jobs:
+            jobs = _candidates(self.c, sources, now, lesson_id, max_source_bytes)
+            job, priority = _select(self.c, jobs, _discipline_counts(self.c, sources))
+            if job is None:
                 return None
-            # Out of turn, without moving the cursor: the interrupted lesson (its
-            # discipline already had this round's turn), then lessons whose current
-            # original is the one an approved transcript of an older version was
-            # bound to (a download and a SHA-256 check, never a new inference).
-            approved = {tuple(r) for r in self.c.execute(f'''SELECT b.lesson_id,b.version,b.remote_path,b.size
-                FROM transcript_source_bindings b JOIN transcripts t USING(lesson_id,version)
-                WHERE t.corpus='{ACCEPTED_CORPUS}' AND json_valid(t.qa_json)
-                  AND json_extract(t.qa_json,'$.passed')=1
-                  AND json_extract(t.qa_json,'$.source_sha256') IS NOT NULL''')}
-            reusable = {(lid, path, size) for lid, _, path, size in approved}
-            priority = ([j for j in jobs if j['last_error'] == INTERRUPTED]
-                        or [j for j in jobs if (j['lesson_id'], j['remote_path'], j['size']) in reusable
-                            and (j['lesson_id'], j['version'], j['remote_path'], j['size']) not in approved])
-            if priority:
-                job = min(priority, key=lambda j: (j['updated_at'] or '', j['lesson_id']))
-            else:
-                cursor = self.c.execute('SELECT last_discipline FROM transcription_rr_cursor WHERE id=1').fetchone()
-                job, wrapped = _round_robin(jobs, cursor[0] if cursor else None)
-                self.c.execute('''INSERT INTO transcription_rr_cursor VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE
-                    SET last_discipline=excluded.last_discipline,cycle=COALESCE(cycle,0)+excluded.cycle,
-                    updated_at=excluded.updated_at''', (job['discipline'], int(wrapped), now))
+            if priority in ('lowest_progress', 'starvation'):
+                # Resume and reuse are out of turn: they do not count as a selection.
+                self.c.execute('''INSERT INTO transcription_rr_disciplines VALUES(?,
+                    (SELECT COALESCE(MAX(last_selection),0)+1 FROM transcription_rr_disciplines),?)
+                    ON CONFLICT(discipline) DO UPDATE SET last_selection=excluded.last_selection,
+                    selected_at=excluded.selected_at''', (job['discipline'], now))
+                # Legacy cursor kept current so a rollback resumes the plain rotation.
+                self.c.execute('UPDATE transcription_rr_cursor SET last_discipline=?,updated_at=? WHERE id=1',
+                               (job['discipline'], now))
             token = uuid.uuid4().hex
             _bind_job(self.c, _key(job), job, token)
             self.c.execute('''UPDATE transcription_jobs SET state='leased',lease_owner=?,lease_until=?,
                 progress=0,updated_at=? WHERE lesson_id=? AND version=?''',
                            (owner, now + LEASE_SECONDS, _now(), *_key(job)))
             return {**job, 'state': 'leased', 'lease_owner': owner, 'lease_token': token,
-                    'lease_until': now + LEASE_SECONDS, 'progress': 0}
+                    'lease_until': now + LEASE_SECONDS, 'progress': 0, 'priority': priority}
 
     def _owned(self, job, owner, now):
         row = self.c.execute('''SELECT j.*,b.lease_token,b.revision,b.remote_path,b.size

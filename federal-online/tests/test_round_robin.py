@@ -37,8 +37,10 @@ def lease_all(q, n):
     return out
 
 
-def test_one_lesson_per_discipline_per_round_in_pedagogical_order(tmp_path):
+def test_least_advanced_discipline_first_in_pedagogical_order(tmp_path):
     # História is catalogued first and in reverse order: FIFO would starve the others.
+    # Leased lessons count as their discipline's turn: after one lesson each, História
+    # (1/3) trails Biologia (1/2) and Física (1/1, finished).
     rows = [lesson('História', n) for n in (3, 2, 1)] + [lesson('Biologia', n) for n in (2, 1)] \
         + [lesson('Física', 1)]
     q = tr.TranscriptionQueue(make_store(tmp_path, rows))
@@ -46,7 +48,7 @@ def test_one_lesson_per_discipline_per_round_in_pedagogical_order(tmp_path):
         q.enqueue(lesson_id_for('C', row['media_id'], None), 1)
     assert lease_all(q, 7) == [
         ('Biologia', 'Aula 01'), ('Física', 'Aula 01'), ('História', 'Aula 01'),
-        ('Biologia', 'Aula 02'), ('História', 'Aula 02'), ('História', 'Aula 03'), None]
+        ('História', 'Aula 02'), ('Biologia', 'Aula 02'), ('História', 'Aula 03'), None]
 
 
 def test_cursor_survives_restart_and_empty_disciplines_do_not_block(tmp_path):
